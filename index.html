@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261126-635 -->
+<!-- CB_BUILD:20261129-869 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261126-635";
+  var BUILD = "20261129-869";
   (function() {
     function checkFresh() {
       try {
@@ -3117,6 +3117,45 @@ setInterval(() => {
   if (hasPending() && !syncInFlight) doSync();
 }, 60_000);
 
+// Phones lagged behind the laptop: a PWA on a phone is mostly *resumed* from the
+// background, not freshly opened, and while backgrounded the OS suspends the Firestore
+// live listeners (and on iOS the stream can come back silently dead). Nothing ever
+// re-checked the server on resume, so the phone kept showing old data until some other
+// device happened to write again (e.g. opening the laptop). Now: whenever the app comes
+// back to the foreground after ≥20 s away, or the network comes back, flush local edits
+// and pull fresh state — the same path as a fresh open.
+let _hiddenAt = 0, _resumePullRunning = false;
+// A refresh re-renders the screen, which would wipe a half-filled form — e.g. a barista
+// who leaves to take a photo with the camera mid shift-close. Skip the refresh then.
+function _formInProgress() {
+  const els = document.querySelectorAll("#app input, #app textarea, #app select, #modal-root input, #modal-root textarea, #modal-root select");
+  for (const el of els) {
+    if (el.type === "file") { if (el.files && el.files.length) return true; continue; }
+    if (el.type === "checkbox" || el.type === "radio") { if (el.checked !== el.defaultChecked) return true; continue; }
+    if (el.tagName === "SELECT") { if ([...el.options].some(o => o.selected !== o.defaultSelected)) return true; continue; }
+    if (el.value !== el.defaultValue) return true;
+  }
+  return false;
+}
+async function _resumeRefresh(reason) {
+  if (!state._auth || _resumePullRunning || syncInFlight) return;
+  if (_formInProgress()) { console.log(`[sync] ${reason} — form in progress, refresh skipped`); return; }
+  _resumePullRunning = true;
+  try {
+    console.log(`[sync] ${reason} — refreshing from Firestore`);
+    try { db.enableNetwork(); } catch (_) {}   // nudge a stalled stream back to life
+    await autoPullOnStart();
+  } catch (e) { console.warn("[sync] resume refresh failed", e); }
+  finally { _resumePullRunning = false; }
+}
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "hidden") { _hiddenAt = Date.now(); return; }
+  if (_hiddenAt && Date.now() - _hiddenAt >= 20_000) _resumeRefresh("app resumed");
+  _hiddenAt = 0;
+});
+window.addEventListener("pageshow", e => { if (e.persisted) _resumeRefresh("page restored"); });
+window.addEventListener("online", () => { if (!hasPending()) _resumeRefresh("back online"); });
+
 // Build the inv_engine_alerts chunk by merging local with remote, then collapsing to one
 // row per (type, item_id, branch) among undismissed alerts. A plain union-by-id merge (the
 // generic path every other chunk uses) can only ever GROW this doc: a failed write never
@@ -3389,7 +3428,7 @@ function startSalesSyncListener() {
       if (sig === _lastSalesIndexSig) return;
       _lastSalesIndexSig = sig;
       // Never clobber unsynced local edits — they'll be pushed first, then reconciled.
-      if (hasPending()) return;
+      if (hasPending()) { _pullPendingAfterFlush = true; return; } // don't drop it: pull once local edits are pushed
       console.log("[sync] remote sales index changed — auto-pulling fresh data");
       updateSyncBadge("syncing");
       pullFromFirestore().then(r => {
@@ -3429,7 +3468,7 @@ function startOverheadSyncListener() {
       if (_lastOverheadSig === null) { _lastOverheadSig = sig; return; } // baseline
       if (sig === _lastOverheadSig) return;
       _lastOverheadSig = sig;
-      if (hasPending()) return; // push local edits first; reconcile after
+      if (hasPending()) { _pullPendingAfterFlush = true; return; } // don't drop it: pull once local edits are pushed
       console.log("[sync] remote overhead changed — auto-pulling fresh data");
       updateSyncBadge("syncing");
       pullFromFirestore().then(r => { if (r.ok) { updateSyncBadge("synced"); render(); } });
@@ -3454,7 +3493,7 @@ function startHrSyncListener() {
       if (_lastHrSig === null) { _lastHrSig = sig; return; }
       if (sig === _lastHrSig) return;
       _lastHrSig = sig;
-      if (hasPending()) return;
+      if (hasPending()) { _pullPendingAfterFlush = true; return; } // don't drop it: pull once local edits are pushed
       console.log("[sync] remote hr changed — auto-pulling fresh data");
       updateSyncBadge("syncing");
       pullFromFirestore().then(r => { if (r.ok) { updateSyncBadge("synced"); render(); } });
@@ -3479,7 +3518,7 @@ function _makeLiveListener(docId, label, sigFn) {
         if (lastSig === null) { lastSig = sig; return; }
         if (sig === lastSig) return;
         lastSig = sig;
-        if (hasPending()) return;
+        if (hasPending()) { _pullPendingAfterFlush = true; return; } // don't drop it: pull once local edits are pushed
         console.log(`[sync] remote ${label} changed — auto-pulling`);
         updateSyncBadge("syncing");
         pullFromFirestore().then(r => { if (r.ok) { updateSyncBadge("synced"); render(); } });
