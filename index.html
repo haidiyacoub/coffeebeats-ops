@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261129-964 -->
+<!-- CB_BUILD:20261129-970 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261129-964";
+  var BUILD = "20261129-970";
   (function() {
     function checkFresh() {
       try {
@@ -6912,7 +6912,7 @@ routes.shift_close_new = function (u) {
     form.appendChild(el("h2", { style: { marginTop: "14px" } }, T("Payments received","المدفوعات المستلمة")));
     const cpMsg = el("div", { class: "muted small", style: { marginTop: "6px" } },
       cpBusy ? T("Reading Counterpoint…","جارٍ القراءة من Counterpoint…")
-      : cpPull ? T(`Filled from Counterpoint: ${cpPull.sales} sale(s), discounts ${money(cpPull.discount)}. Card, InstaPay, Talabat and comp drinks are filled in — count the cash drawer yourself.`, `تمت التعبئة من Counterpoint: ${cpPull.sales} عملية، خصومات ${money(cpPull.discount)}. تمت تعبئة البطاقة وإنستاباي وطلبات والمشروبات المجانية — عُدّ النقدي في الدرج بنفسك.`)
+      : cpPull ? T(`Filled from Counterpoint: ${cpPull.sales} sale(s), discounts ${money(cpPull.discount)}. Card, InstaPay, Talabat and comp drinks are filled in — copy the counted cash from your Counterpoint drawer close.`, `تمت التعبئة من Counterpoint: ${cpPull.sales} عملية، خصومات ${money(cpPull.discount)}. تمت تعبئة البطاقة وإنستاباي وطلبات والمشروبات المجانية — انسخ الكاش المعدود من إغلاق الدرج في Counterpoint.`)
       : cpStatus);
     form.appendChild(el("button", { class: "btn ghost", disabled: cpBusy ? "true" : null, onClick: () => pullCP(false) },
       cpPull ? T("↻ Refresh from Counterpoint","↻ تحديث من Counterpoint") : T("⬇ Pull from Counterpoint","⬇ سحب من Counterpoint")));
@@ -6928,14 +6928,14 @@ routes.shift_close_new = function (u) {
     if (cashOnly) {
       form.appendChild(el("div", { class: "muted small" }, T("Zawya is a concession inside the cinema — card, InstaPay and Talabat are settled by the venue, so only cash is counted here.","زاوية ركن داخل السينما — البطاقة وإنستاباي وطلبات يسوّيها المكان، لذا يُحتسب النقدي فقط هنا.")));
     }
-    form.appendChild(el("label", {}, cpPull ? T("Cash counted in the drawer (EGP)","النقدي المعدود في الدرج (جنيه)") : T("Cash (EGP)","نقدي (جنيه)")));
+    form.appendChild(el("label", {}, cpPull ? T("Cash counted — copy from your Counterpoint drawer close (EGP)","الكاش المعدود — انسخه من إغلاق الدرج في Counterpoint (جنيه)") : T("Cash (EGP)","نقدي (جنيه)")));
     const varianceEl = el("div", { class: "small", style: { marginTop: "4px", fontWeight: "600" } });
     const paintVariance = () => {
       if (!cpPull) { varianceEl.textContent = ""; return; }
       const exp = Math.round(cpPull.cash * 100) / 100;
       if (cash === "") {
         varianceEl.style.color = "var(--muted, #6b7280)";
-        varianceEl.textContent = T(`Counterpoint expects ${money(exp)} cash. Count the drawer and enter what is there.`, `Counterpoint يتوقع ${money(exp)} نقدي. عُدّ الدرج وأدخل الموجود.`);
+        varianceEl.textContent = T(`Counterpoint sales say ${money(exp)} cash. Enter the counted amount from your drawer close.`, `مبيعات Counterpoint تقول ${money(exp)} كاش. أدخل المبلغ المعدود من إغلاق الدرج.`);
         return;
       }
       const diff = Math.round(((Number(cash) || 0) - exp) * 100) / 100;
@@ -7068,7 +7068,7 @@ routes.shift_close_new = function (u) {
   function submit() {
     if (!date) return toast(T("Pick a date","اختر تاريخاً"), "error");
     if (cpPull && cash === "")
-      return toast(T("Count the cash drawer and enter the cash — write 0 if there is none","عُدّ درج النقدي وأدخل المبلغ — اكتب 0 إن لم يوجد"), "error");
+      return toast(T("Enter the counted cash from your Counterpoint drawer close — write 0 if there is none","أدخل الكاش المعدود من إغلاق الدرج في Counterpoint — اكتب 0 إن لم يوجد"), "error");
     if (cash === "" && instapay === "" && cc === "" && talabat_credit === "" && talabat_cash === "")
       return toast(T("Enter at least one payment amount","أدخل مبلغ دفع واحد على الأقل"), "error");
     const cashExpected = cpPull ? Math.round(cpPull.cash * 100) / 100 : null;
@@ -22773,7 +22773,7 @@ routes.handbook = function (u) {
       content: [
         { type: "para", text: "The shift close is completed in the Operations App at the end of every shift by the barista closing the branch. It is the end-of-shift money and handover report — never leave without submitting it." },
         { type: "subheader", text: "What you enter" },
-        { type: "bullets", items: ["<strong>Date</strong> and <strong>closing barista</strong> (your name).", "<strong>Counterpoint fills it in.</strong> When the form opens it reads the day's Counterpoint sales and fills in InstaPay, card/visa, Talabat (credit), Talabat (cash) and the complimentary drinks rung up with a discount. Check them; tap ↻ Refresh from Counterpoint after the last sale.", "<strong>Count the cash drawer yourself.</strong> Cash is never filled in for you: count the drawer and type what is there. The form shows what Counterpoint expects and whether you are short or over. A difference of 50 LE or more must be explained in Extra money notes and is sent to the owner and the cash-status leader.", "<strong>Barista allowance drinks</strong> — any staff drinks taken during the shift, one row per drink (who + what).", "<strong>Hospitality / cinema free drinks</strong> — count and a short note.", "<strong>Management drinks</strong> — comps given to Haïdi, Luke or Youssef.", "<strong>Extra money notes</strong> — explain any surplus or shortfall vs Counterpoint (required for 50 LE or more).", "<strong>Notes</strong> — waste, breakages, handover info, anything unusual."] },
+        { type: "bullets", items: ["<strong>Date</strong> and <strong>closing barista</strong> (your name).", "<strong>Counterpoint fills it in.</strong> When the form opens it reads the day's Counterpoint sales and fills in InstaPay, card/visa, Talabat (credit), Talabat (cash) and the complimentary drinks rung up with a discount. Check them; tap ↻ Refresh from Counterpoint after the last sale.", "<strong>Copy your counted cash from Counterpoint.</strong> You count the drawer and close it in Counterpoint as usual; then type that counted figure here — cash is never filled in for you. The form shows what Counterpoint expects and whether you are short or over. A difference of 50 LE or more must be explained in Extra money notes and is sent to the owner and the cash-status leader.", "<strong>Barista allowance drinks</strong> — any staff drinks taken during the shift, one row per drink (who + what).", "<strong>Hospitality / cinema free drinks</strong> — count and a short note.", "<strong>Management drinks</strong> — comps given to Haïdi, Luke or Youssef.", "<strong>Extra money notes</strong> — explain any surplus or shortfall vs Counterpoint (required for 50 LE or more).", "<strong>Notes</strong> — waste, breakages, handover info, anything unusual."] },
         { type: "subheader", text: "Mandatory Photo Rule" },
         { type: "para", text: "If one or more drinks are added anywhere in the shift close (allowance, hospitality or management), at least one photo must be attached before you can submit. Multiple photos are allowed and encouraged." },
         { type: "subheader", text: "Submitting" },
@@ -22782,7 +22782,7 @@ routes.handbook = function (u) {
       ar_content: [
         { type: "para", text: "يُكمِل البريستا المُغلِق للفرع شاشة إغلاق الشيفت في تطبيق العمليات في نهاية كل شيفت. هي تقرير نهاية الشيفت للأموال والتسليم — لا تغادر أبداً دون تقديمها." },
         { type: "subheader", text: "ما الذي تُدخله" },
-        { type: "bullets", items: ["<strong>التاريخ</strong> و<strong>البريستا المُغلِق</strong> (اسمك).", "<strong>Counterpoint يملؤه.</strong> عند فتح النموذج يقرأ مبيعات اليوم من Counterpoint ويملأ إنستاباي والبطاقة/الفيزا وطلبات (آجل) وطلبات (كاش) والمشروبات المجانية المسجلة بخصم. راجعها، واضغط ↻ تحديث من Counterpoint بعد آخر عملية بيع.", "<strong>عُدّ درج الكاش بنفسك.</strong> الكاش لا يُملأ تلقائياً أبداً: عُدّ الدرج واكتب الموجود. يعرض النموذج ما يتوقعه Counterpoint وهل يوجد نقص أو زيادة. أي فرق 50 جنيه أو أكثر يجب شرحه في ملاحظات الأموال الإضافية ويُرسَل للمالك ولمسؤول حالة الكاش.", "<strong>مشروبات بدل البريستا</strong> — أي مشروبات موظفين أُخذت خلال الشيفت، صف لكل مشروب (من + ماذا).", "<strong>مشروبات الضيافة / السينما المجانية</strong> — العدد وملاحظة قصيرة.", "<strong>مشروبات الإدارة</strong> — المجانيات المقدَّمة لهايدي أو لوك أو يوسف.", "<strong>ملاحظات أموال إضافية</strong> — اشرح أي زيادة أو نقص عن Counterpoint (إلزامي لـ 50 جنيه أو أكثر).", "<strong>ملاحظات</strong> — الهدر، الكسر، معلومات التسليم، أي شيء غير عادي."] },
+        { type: "bullets", items: ["<strong>التاريخ</strong> و<strong>البريستا المُغلِق</strong> (اسمك).", "<strong>Counterpoint يملؤه.</strong> عند فتح النموذج يقرأ مبيعات اليوم من Counterpoint ويملأ إنستاباي والبطاقة/الفيزا وطلبات (آجل) وطلبات (كاش) والمشروبات المجانية المسجلة بخصم. راجعها، واضغط ↻ تحديث من Counterpoint بعد آخر عملية بيع.", "<strong>انسخ الكاش المعدود من Counterpoint.</strong> عُدّ الدرج وأغلقه في Counterpoint كالمعتاد، ثم اكتب نفس المبلغ المعدود هنا — الكاش لا يُملأ تلقائياً أبداً. يعرض النموذج ما يتوقعه Counterpoint وهل يوجد نقص أو زيادة. أي فرق 50 جنيه أو أكثر يجب شرحه في ملاحظات الأموال الإضافية ويُرسَل للمالك ولمسؤول حالة الكاش.", "<strong>مشروبات بدل البريستا</strong> — أي مشروبات موظفين أُخذت خلال الشيفت، صف لكل مشروب (من + ماذا).", "<strong>مشروبات الضيافة / السينما المجانية</strong> — العدد وملاحظة قصيرة.", "<strong>مشروبات الإدارة</strong> — المجانيات المقدَّمة لهايدي أو لوك أو يوسف.", "<strong>ملاحظات أموال إضافية</strong> — اشرح أي زيادة أو نقص عن Counterpoint (إلزامي لـ 50 جنيه أو أكثر).", "<strong>ملاحظات</strong> — الهدر، الكسر، معلومات التسليم، أي شيء غير عادي."] },
         { type: "subheader", text: "قاعدة الصورة الإلزامية" },
         { type: "para", text: "إذا أُضيف مشروب واحد أو أكثر في أي مكان بإغلاق الشيفت (بدل، ضيافة أو إدارة)، يجب إرفاق صورة واحدة على الأقل قبل التقديم. يُسمح بأكثر من صورة ويُشجَّع عليه." },
         { type: "subheader", text: "التقديم" },
@@ -24184,7 +24184,7 @@ routes.app_guide = function (u) {
         "At the end of your shift, tap <strong>Shift Close</strong>. The barista closing the branch fills it in.",
         "Select your <strong>branch</strong> and your name as <strong>closing barista</strong>.",
         "<strong>Payments received</strong> fill in from Counterpoint as soon as the form opens — InstaPay, card, Talabat (credit) and Talabat (cash). Check them; tap <strong>↻ Refresh from Counterpoint</strong> if a sale came in after you opened it.",
-        "<strong>Cash: count the drawer</strong> and type what is there. The line under it shows what Counterpoint expects and whether you are <strong>short</strong> or <strong>over</strong>.",
+        "<strong>Cash:</strong> close the drawer in Counterpoint as usual, then type the <strong>counted cash</strong> from it here. The line under it shows what Counterpoint expects and whether you are <strong>short</strong> or <strong>over</strong>.",
         "<strong>Extra money notes</strong> — explain any surplus or shortfall. Required when the cash is 50 LE or more off; that difference is also sent to the owner and the cash-status leader.",
         "<strong>Complimentary drinks</strong> — ring them up on Counterpoint with the right discount and they fill in here. Add any missing ones by hand (who + what).",
         "<strong>Hospitality / cinema free drinks</strong> — count + note.",
@@ -24197,7 +24197,7 @@ routes.app_guide = function (u) {
         "في نهاية شيفتك، اضغط على <strong>إغلاق الشيفت</strong>. يملؤه البريستا المُغلِق للفرع.",
         "اختر <strong>الفرع</strong> واسمك كـ <strong>بريستا مُغلِق</strong>.",
         "<strong>المدفوعات المستلمة</strong> تُملأ من Counterpoint بمجرد فتح النموذج — إنستاباي، البطاقة، طلبات (آجل) وطلبات (كاش). راجعها، واضغط <strong>↻ تحديث من Counterpoint</strong> إذا جاءت عملية بيع بعد الفتح.",
-        "<strong>الكاش: عُدّ الدرج</strong> واكتب الموجود. السطر تحته يعرض ما يتوقعه Counterpoint وهل يوجد <strong>نقص</strong> أو <strong>زيادة</strong>.",
+        "<strong>الكاش:</strong> أغلق الدرج في Counterpoint كالمعتاد، ثم اكتب <strong>الكاش المعدود</strong> منه هنا. السطر تحته يعرض ما يتوقعه Counterpoint وهل يوجد <strong>نقص</strong> أو <strong>زيادة</strong>.",
         "<strong>ملاحظات أموال إضافية</strong> — اشرح أي زيادة أو نقص. إلزامي إذا كان فرق الكاش 50 جنيه أو أكثر؛ ويُرسَل هذا الفرق أيضاً للمالك ولمسؤول حالة الكاش.",
         "<strong>المشروبات المجانية</strong> — سجّلها على Counterpoint بالخصم الصحيح فتظهر هنا تلقائياً. أضف أي مشروب ناقص يدوياً (من + ماذا).",
         "<strong>مشروبات الضيافة / السينما المجانية</strong> — العدد + ملاحظة.",
