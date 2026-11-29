@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261129-869 -->
+<!-- CB_BUILD:20261129-959 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261129-869";
+  var BUILD = "20261129-959";
   (function() {
     function checkFresh() {
       try {
@@ -10278,6 +10278,8 @@ routes.salaries = function (u) {
       cfgCard.appendChild(el("div", { class: "muted small" }, T("No active baristas.","لا يوجد بريستا نشط.")));
     } else {
       for (const p of staff) {
+        // Archived barista already paid for this month → settled, don't keep listing their salary
+        if (!p.active && state.salaries.some(r => r.user_id === p.id && (r.month || (r.date||"").slice(0,7)) === month)) continue;
         const nameLabel = p.name + (p.active ? "" : T(" (archived)"," (مؤرشف)"));
         const salaryBox = el("div", { class: "kv", style: p.active ? {} : { opacity: ".6", fontStyle: "italic" } }, [
           el("div", { class: "k" }, [
