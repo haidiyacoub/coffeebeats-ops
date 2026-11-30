@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-186 -->
+<!-- CB_BUILD:20261130-190 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-186";
+  var BUILD = "20261130-190";
   (function() {
     function checkFresh() {
       try {
@@ -21436,17 +21436,17 @@ function handbookSeedRecipes() {
     { id: uuid(), category: "Iced Coffee", name: "Ice White Mocha Latte", size: "16 oz", time: "5 min", coffee_notes: T2, ingredients: ["Espresso: 18 g (Coffee Type 2)", "White chocolate syrup: 40 g", "Cold milk: 190 ml", "Ice: full cup"], steps: ["Extract espresso, mix with white chocolate.", "Fill cup with ice.", "Add cold milk.", "Pour over. Serve with lid."] },
     // ── HOT MATCHA ──
     { id: uuid(), category: "Hot Matcha", name: "Matcha Latte", size: "12 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "Honey: 15 g", "Steamed whole milk: 250 ml"], steps: ["Combine matcha, hot water, honey. Whisk until smooth paste.", "Steam milk 60°C, light less-foam texture.", "Pour milk over matcha paste, stir gently.", "Serve with lid."] },
-    { id: uuid(), category: "Hot Matcha", name: "Salted Caramel Matcha Latte", size: "12 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "Salted sauce: 30 g", "Steamed whole milk: 235 ml"], steps: ["Combine matcha, hot water, salted sauce. Whisk smooth.", "Steam milk with light foam.", "Pour milk over matcha base. Serve with lid."] },
+    { id: uuid(), category: "Hot Matcha", name: "Salted Caramel Matcha Latte", size: "12 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "Salted caramel syrup: 30 ml", "Steamed whole milk: 235 ml"], steps: ["Combine matcha, hot water, salted caramel syrup. Whisk smooth.", "Steam milk with light foam.", "Pour milk over matcha base. Serve with lid."] },
     { id: uuid(), category: "Hot Matcha", name: "Spanish Matcha Latte", size: "12 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "Condensed milk: 35 g", "Steamed whole milk: 235 ml"], steps: ["Combine matcha, hot water, condensed milk. Whisk smooth.", "Steam milk with light foam.", "Pour milk over matcha base. Serve with lid."] },
     { id: uuid(), category: "Hot Matcha", name: "White Matcha Latte", size: "12 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "White chocolate sauce: 35 g", "Steamed whole milk: 235 ml"], steps: ["Combine matcha, hot water, white chocolate. Whisk smooth.", "Steam milk with light foam.", "Pour milk over matcha base. Serve with lid."] },
     // ── ICED MATCHA ──
     { id: uuid(), category: "Iced Matcha", name: "Ice Matcha Latte", size: "16 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "Honey: 15 g", "Whole milk: 250 ml (cold)", "Ice: full cup"], steps: ["Combine matcha, hot water, honey. Whisk smooth.", "Fill cup with cold milk and ice.", "Pour matcha liquid over top. Serve with lid."] },
     { id: uuid(), category: "Iced Matcha", name: "Ice White Matcha Latte", size: "16 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "White chocolate syrup: 35 g", "Whole milk: 230 ml (cold)", "Ice: full cup"], steps: ["Combine matcha, hot water, white chocolate. Whisk smooth.", "Fill cup with cold milk and ice.", "Pour matcha over top. Serve with lid."] },
-    { id: uuid(), category: "Iced Matcha", name: "Ice Salted Caramel Matcha Latte", size: "16 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "Salted sauce: 30 g", "Whole milk: 230 g (cold)", "Ice: full cup"], steps: ["Combine matcha, hot water, salted sauce. Whisk smooth.", "Fill cup with cold milk and ice.", "Pour matcha over top. Serve with lid."] },
+    { id: uuid(), category: "Iced Matcha", name: "Ice Salted Caramel Matcha Latte", size: "16 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "Salted caramel syrup: 30 ml", "Whole milk: 230 g (cold)", "Ice: full cup"], steps: ["Combine matcha, hot water, salted caramel syrup. Whisk smooth.", "Fill cup with cold milk and ice.", "Pour matcha over top. Serve with lid."] },
     { id: uuid(), category: "Iced Matcha", name: "Ice Spanish Matcha Latte", size: "16 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "Condensed milk: 40 g", "Whole milk: 230 g (cold)", "Ice: full cup"], steps: ["Combine matcha, hot water, condensed milk. Whisk smooth.", "Fill cup with cold milk and ice.", "Pour matcha over top. Serve with lid."] },
     // ── BLENDED MATCHA ──
     { id: uuid(), category: "Blended Matcha", name: "Blended Matcha Latte", size: "16 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Ice: 220 g", "Whole milk: 170 ml", "Vanilla powder: 30 g"], steps: ["Add milk to blender.", "Add ice, matcha powder, vanilla powder.", "Blend until smooth and creamy.", "Pour into cup, serve with lid."] },
-    { id: uuid(), category: "Blended Matcha", name: "Blended Salted Caramel Matcha Latte", size: "16 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Ice: 220 g", "Whole milk: 150 ml", "Salted sauce: 30 g", "Vanilla powder: 30 g"], steps: ["Add milk to blender.", "Add ice, matcha, vanilla, salted sauce.", "Blend until smooth.", "Pour into cup, serve with lid."] },
+    { id: uuid(), category: "Blended Matcha", name: "Blended Salted Caramel Matcha Latte", size: "16 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Ice: 220 g", "Whole milk: 150 ml", "Salted caramel syrup: 30 ml", "Vanilla powder: 30 g"], steps: ["Add milk to blender.", "Add ice, matcha, vanilla, salted caramel syrup.", "Blend until smooth.", "Pour into cup, serve with lid."] },
     { id: uuid(), category: "Blended Matcha", name: "Blended Spanish Matcha Latte", size: "16 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Ice: 220 g", "Whole milk: 150 ml", "Condensed milk: 30 g", "Vanilla powder: 30 g"], steps: ["Add milk to blender.", "Add ice, matcha, vanilla, condensed milk.", "Blend until smooth.", "Pour into cup, serve with lid."] },
     { id: uuid(), category: "Blended Matcha", name: "Blended White Matcha Latte", size: "16 oz", time: "5 min", ingredients: ["Matcha powder: 3 g", "Hot water: 15 ml", "Ice: 230 g", "Whole milk: 150 ml", "White chocolate syrup: 30 g", "Vanilla powder: 30 g"], steps: ["Dissolve matcha in 15 ml hot water.", "Add milk to blender.", "Add ice, vanilla, white chocolate.", "Add matcha liquid, blend smooth.", "Pour into cup, serve with lid."] },
     // ── BLENDED BEATS ──
@@ -22347,6 +22347,7 @@ ings: {
   "cold water": "ماء بارد",
   "matcha powder": "بودرة ماتشا",
   "salted sauce": "صوص مملح",
+  "salted caramel syrup": "سيروب سولتد كراميل",
   "white chocolate sauce": "صوص شوكولاتة بيضاء",
   "coffee frappe powder": "بودرة فرابيه القهوة",
   "chocolate powder": "بودرة شوكولاتة",
@@ -22461,6 +22462,7 @@ steps: {
   "Steam milk 60°C, light less-foam texture.": "بخّر الحليب على 60°م بقوام خفيف قليل الرغوة.",
   "Pour milk over matcha paste, stir gently.": "اسكب الحليب فوق معجون الماتشا وقلّب برفق.",
   "Combine matcha, hot water, salted sauce. Whisk smooth.": "اخلط الماتشا مع الماء الساخن والصوص المملح. اخفق حتى يصبح ناعمًا.",
+  "Combine matcha, hot water, salted caramel syrup. Whisk smooth.": "اخلط الماتشا مع الماء الساخن وسيروب السولتد كراميل. اخفق حتى يصبح ناعمًا.",
   "Steam milk with light foam.": "بخّر الحليب برغوة خفيفة.",
   "Pour milk over matcha base. Serve with lid.": "اسكب الحليب فوق قاعدة الماتشا. قدّمه بغطاء.",
   "Combine matcha, hot water, condensed milk. Whisk smooth.": "اخلط الماتشا مع الماء الساخن والحليب المكثف. اخفق حتى يصبح ناعمًا.",
@@ -22474,6 +22476,7 @@ steps: {
   "Blend until smooth and creamy.": "اخلط حتى يصبح ناعمًا وكريميًا.",
   "Pour into cup, serve with lid.": "اسكبه في الكوب وقدّمه بغطاء.",
   "Add ice, matcha, vanilla, salted sauce.": "أضف الثلج والماتشا والفانيليا والصوص المملح.",
+  "Add ice, matcha, vanilla, salted caramel syrup.": "أضف الثلج والماتشا والفانيليا وسيروب السولتد كراميل.",
   "Blend until smooth.": "اخلط حتى يصبح ناعمًا.",
   "Add ice, matcha, vanilla, condensed milk.": "أضف الثلج والماتشا والفانيليا والحليب المكثف.",
   "Dissolve matcha in 15 ml hot water.": "ذوّب الماتشا في 15 مل ماء ساخن.",
@@ -22620,6 +22623,7 @@ Object.assign(HB_AR.notes, {
 Object.assign(HB_AR.steps, {
   "Combine matcha, a little hot water (40 ml base), honey. Whisk until smooth paste.": "اخلط الماتشا مع قليل من الماء الساخن (قاعدة 40 مل) والعسل. اخفق حتى تصبح عجينة ناعمة.",
   "Combine matcha, a little hot water (40 ml base), salted sauce. Whisk smooth.": "اخلط الماتشا مع قليل من الماء الساخن (قاعدة 40 مل) وسيروب السولتد كراميل. اخفق حتى يصبح ناعمًا.",
+  "Combine matcha, a little hot water (40 ml base), salted caramel syrup. Whisk smooth.": "اخلط الماتشا مع قليل من الماء الساخن (قاعدة 40 مل) وسيروب السولتد كراميل. اخفق حتى يصبح ناعمًا.",
   "Combine matcha, a little hot water (40 ml base), condensed milk. Whisk smooth.": "اخلط الماتشا مع قليل من الماء الساخن (قاعدة 40 مل) والحليب المكثف. اخفق حتى يصبح ناعمًا.",
   "Combine matcha, a little hot water (40 ml base), white chocolate. Whisk smooth.": "اخلط الماتشا مع قليل من الماء الساخن (قاعدة 40 مل) والشوكولاتة البيضاء. اخفق حتى يصبح ناعمًا.",
   "Combine matcha, a little hot water (40 ml base), honey. Whisk smooth.": "اخلط الماتشا مع قليل من الماء الساخن (قاعدة 40 مل) والعسل. اخفق حتى يصبح ناعمًا.",
@@ -22816,6 +22820,20 @@ routes.handbook = function (u) {
       if (JSON.stringify([r.name, r.ingredients, r.steps]) !== before) r.last_edited_at = TS;
     });
     state._hb_salted_caramel_syrup_v2 = true;
+    saveState();
+  }
+  // …and the matcha recipes that just said "Salted sauce" (same salted caramel syrup).
+  if (!state._hb_salted_sauce_matcha_v1 && _pulledThisSession && Array.isArray(state.handbook_recipes)) {
+    const fx = t => typeof t !== "string" ? t : t.replace(/Salted sauce: (\d+) g/g, "Salted caramel syrup: $1 ml").replace(/\bsalted sauce\b/g, "salted caramel syrup");
+    const TS = "2026-11-30T17:00:00.000Z";
+    state.handbook_recipes.forEach(r => {
+      if (!r || (r.last_edited_at || "") > TS) return;
+      const before = JSON.stringify([r.ingredients, r.steps]);
+      if (Array.isArray(r.ingredients)) r.ingredients = r.ingredients.map(fx);
+      if (Array.isArray(r.steps)) r.steps = r.steps.map(fx);
+      if (JSON.stringify([r.ingredients, r.steps]) !== before) r.last_edited_at = TS;
+    });
+    state._hb_salted_sauce_matcha_v1 = true;
     saveState();
   }
 
