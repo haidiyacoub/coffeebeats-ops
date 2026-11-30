@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-143 -->
+<!-- CB_BUILD:20261130-164 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-143";
+  var BUILD = "20261130-164";
   (function() {
     function checkFresh() {
       try {
@@ -1239,6 +1239,7 @@ function migrateState(s) {
   // Ensure users array exists (will be overwritten by staffDir.load() at runtime)
   s.users = s.users || [];
   s.stock_adjustments = s.stock_adjustments || [];   // manual "match ops to Counterpoint" corrections
+  s.stock_setpoints_done = s.stock_setpoints_done || {};   // CB_STOCK_SETPOINTS keys already applied (one-time "set stock to X")
 
   // One-time migration: rename "Signature Coffee" category → "Signature Drinks" in all recipes.
   if (!s._migration_signature_drinks) {
@@ -2036,7 +2037,7 @@ const STATE_CHUNKS = {
   menu_data:     ["menu"],
   users_items:   ["items", "purchase_units", "inventory_alerts", "suppliers"],
   recipes:       ["handbook_recipes"],   // split out — can be large with BOM data
-  waste:         ["waste", "deleted_waste", "stock_adjustments"],
+  waste:         ["waste", "deleted_waste", "stock_adjustments", "stock_setpoints_done"],
   purchases:     ["purchases", "petty_cash", "bank_ledger", "owner_account", "deleted_purchases", "maadi_cash_log", "zawya_cash_received"],
   shifts:        ["shifts"],
   // NOTE: snapshots, shift_closes, cleaning_logs and signin_stamps are NO LONGER
@@ -4210,6 +4211,7 @@ async function cpPushPurchases() {
   let ok = 0, fail = 0, changed = false;
   try {
     await loadCpSales();   // fills _cp.locIds
+    cbStockSetpoints(u);
     const tok = await firebase.auth().currentUser.getIdToken();
     const send = async (sku, loc, delta, key) => {
       const res = await fetch(COUNTERPOINT_WORKER + "/push", { method: "POST",
@@ -4253,6 +4255,33 @@ async function cpPushPurchases() {
   if (changed) saveState();
   if (ok) toast(T("Counterpoint stock updated","تم تحديث مخزون Counterpoint") + ` (${ok})`);
   if (fail) toast(T("Some purchases didn't reach Counterpoint yet; they will retry","بعض المشتريات لم تصل إلى Counterpoint بعد وستُعاد المحاولة"), "error");
+}
+
+// One-time "set ops stock to X" requests from Haïdi. Ops stock is last count ± movements, so the correction (X − current ops)
+// can only be worked out with live data + Counterpoint sales loaded; done once, on an owner session. Re-running on another
+// device is harmless: once the first correction has synced the difference is 0.
+const CB_STOCK_SETPOINTS = [
+  { key: "seasalt_maadi_750_20261130", branch: "maadi", cp_sku: "ING-SEASALT-VANILLA", to: 750, note: "Haïdi count 2026-11-30: SeaSalt Vanilla 750 ml (Counterpoint set to 750 too)" },
+];
+function cbStockSetpoints(u) {
+  if (!u || u.role !== "owner" || !_cp.sales || !_cp.sales.length) return;
+  state.stock_setpoints_done = state.stock_setpoints_done || {};
+  let changed = false;
+  for (const sp of CB_STOCK_SETPOINTS) {
+    if (state.stock_setpoints_done[sp.key]) continue;
+    const it = state.items.find(x => x.cp_sku === sp.cp_sku && x.active !== false);
+    if (!it) continue;
+    const cur = Math.round((computeStock(sp.branch)[it.id] || 0) * 100) / 100;
+    const delta = Math.round((sp.to - cur) * 100) / 100;
+    if (delta) {
+      state.stock_adjustments = state.stock_adjustments || [];
+      state.stock_adjustments.push(Object.assign({ id: uuid(), branch: sp.branch, item_id: it.id, item_name: it.name, delta, from: cur, to: sp.to,
+        unit: it.unit || "", note: sp.note }, stamp()));
+    }
+    state.stock_setpoints_done[sp.key] = new Date().toISOString();
+    changed = true;
+  }
+  if (changed) saveState();
 }
 
 function computeStock(branch) {
