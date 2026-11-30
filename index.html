@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-064 -->
+<!-- CB_BUILD:20261130-068 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-064";
+  var BUILD = "20261130-068";
   (function() {
     function checkFresh() {
       try {
@@ -7365,15 +7365,45 @@ routes.snapshot_new = function (u) {
   const wrap = el("div", {});
   wrap.appendChild(header(T("Monthly inventory count","الجرد الشهري للمخزون"), T("Count every item. We pre-fill the last counted value. Submit when done.","احصِ كل صنف. نملأ القيمة المحسوبة الأخيرة مسبقاً. أرسل عند الانتهاء.")));
   let branch = (u.branches.includes(_lastSnapshotBranch) ? _lastSnapshotBranch : u.branches[0]);
-  let asOf = new Date().toISOString().slice(0,10);
-  const branchPicker = makeBranchPicker(u.branches, () => branch, b => { branch = b; _lastSnapshotBranch = b; draw(); });
+  // On the 1st of the month, until that branch's drawer opens in Counterpoint, the count is last month's
+  // closing count: default "As of date" to the previous month's last day. Once the drawer is open (or a
+  // sale is rung up) today, default back to today. A date the user picks by hand is never overwritten.
+  const todayIso = localISODate(new Date());
+  const prevMonthEnd = (() => { const d = new Date(); return localISODate(new Date(d.getFullYear(), d.getMonth(), 0)); })();
+  const isFirst = new Date().getDate() === 1;
+  let asOf = isFirst ? prevMonthEnd : todayIso;
+  let asOfTouched = false;
+  const branchPicker = makeBranchPicker(u.branches, () => branch, b => { branch = b; _lastSnapshotBranch = b; draw(); refreshAsOfDefault(); });
   wrap.appendChild(branchPicker);
 
-  const dateLab = el("div", {}, [
-    el("label", {}, T("As of date","اعتباراً من تاريخ")),
-    (() => { const i = el("input", { type:"date", value: asOf }); i.addEventListener("input", () => asOf = i.value); return i; })(),
-  ]);
+  const asOfInput = el("input", { type:"date", value: asOf });
+  asOfInput.addEventListener("input", () => { asOf = asOfInput.value; asOfTouched = true; });
+  const asOfHint = el("div", { class: "muted small" });
+  const dateLab = el("div", {}, [ el("label", {}, T("As of date","اعتباراً من تاريخ")), asOfInput, asOfHint ]);
   wrap.appendChild(dateLab);
+  async function drawerOpenedToday(br) {
+    await loadCpSales();
+    const locId = br === "maadi" ? _cp.maadiId : (_cp.locIds || {})[br];
+    if (!locId) return false;   // no Counterpoint till at this branch: nothing to wait for
+    const dayStart = new Date(); dayStart.setHours(0, 0, 0, 0);
+    if ((_cp.sales || []).some(x => String(x.locationId) === String(locId) && Date.parse(x.createdAt) >= dayStart.getTime())) return true;
+    try {
+      const rs = await db.collection("counterpoint_registers").where("localDate", "==", todayIso).get();
+      return rs.docs.some(d => String(d.data().locationId) === String(locId));
+    } catch (e) { return false; }
+  }
+  async function refreshAsOfDefault() {
+    if (!isFirst || asOfTouched) return;
+    const br = branch;
+    const opened = await drawerOpenedToday(br);
+    if (asOfTouched || br !== branch) return;
+    asOf = opened ? todayIso : prevMonthEnd;
+    asOfInput.value = asOf;
+    asOfHint.textContent = opened
+      ? T("The drawer is already open today, so this count is dated today.", "الدرج مفتوح اليوم، لذلك يُؤرَّخ هذا الجرد باليوم.")
+      : T(`Before the drawer opens on the 1st, the count is last month's closing count (${prevMonthEnd}).`, `قبل فتح الدرج يوم ١، يُحتسب الجرد كجرد إغلاق الشهر الماضي (${prevMonthEnd}).`);
+  }
+  refreshAsOfDefault();
 
   const search = el("input", { type: "search", placeholder: T("Filter items…","تصفية الأصناف…") });
   wrap.appendChild(el("div", { class: "search" }, [search]));
@@ -23173,7 +23203,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "The Two Roles" },
         { type: "bullets", items: [
           "<strong>📅 Schedule Manager</strong> — Accountable for the weekly schedule and sign-in-stamp compliance, and manages leave requests for the month. Gains edit access to the Weekly Schedule and to view/submit leaves. Gets alerted when stamps are late or missing. <strong>Penalty:</strong> each unresolved missing stamp = −15 pts Leadership KPI; each late stamp (more than 10 min) = −10 pts. The window to act is same-day: if the barista's stamp is submitted before the owner runs the missing-stamp check, nothing is deducted.",
-          "<strong>💰 Budget & Inventory Manager</strong> — Manages petty cash, logs the weekly Maadi ATM cash deposit, and submits the end-of-month inventory snapshot. Gains full access to every inventory screen (Items, Suppliers, Restock, Waste, Purchases, Inventory Count / Engine) and the cash screens (Petty Cash, Maadi Deposits). Gets low-stock and reorder alerts. <strong>Penalty:</strong> ½ day if the end-of-month inventory snapshot is missing (no penalty for a missed weekly deposit).",
+          "<strong>💰 Budget & Inventory Manager</strong> — Manages petty cash, logs the weekly Maadi ATM cash deposit, and submits the end-of-month inventory snapshot (after the last sale of the month, before the drawer opens on the 1st; on the 1st the count date defaults to the previous month's last day until the drawer opens). Gains full access to every inventory screen (Items, Suppliers, Restock, Waste, Purchases, Inventory Count / Engine) and the cash screens (Petty Cash, Maadi Deposits). Gets low-stock and reorder alerts. <strong>Penalty:</strong> ½ day if the end-of-month inventory snapshot is missing (no penalty for a missed weekly deposit).",
         ] },
         { type: "subheader", text: "How the reward works" },
         { type: "para", text: "A Head Barista holding a role has its performance counted inside their own Leadership KPI (20% weight — see Section 12). A regular barista holding a role instead earns a flat <strong>10% salary bonus</strong> for the weeks they were on shift that month, and their KPI is not affected by the role." },
@@ -23187,7 +23217,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "الدوران" },
         { type: "bullets", items: [
           "<strong>📅 مدير الجدول</strong> — مسؤول عن الجدول الأسبوعي وامتثال بصمات الحضور، ويدير طلبات الإجازات للشهر. يحصل على صلاحية تعديل الجدول الأسبوعي وعرض/تقديم الإجازات. يُنبَّه عند تأخر أو غياب البصمات. <strong>العقوبة:</strong> كل بصمة غائبة غير محلولة = −15 نقطة قيادة؛ كل بصمة متأخرة (أكثر من 10 دقائق) = −10 نقاط. مهلة التصرف في نفس اليوم: إذا قُدِّمت بصمة البريستا قبل أن يشغّل المالك فحص البصمات المفقودة، فلا خصم.",
-          "<strong>💰 مدير الميزانية والمخزون</strong> — يدير النثرية، ويسجّل إيداع كاش الصراف الآلي الأسبوعي بالمعادي، ويقدّم جرد نهاية الشهر. يحصل على وصول كامل لكل شاشات المخزون (الأصناف، الموردون، إعادة الطلب، الهدر، المشتريات، جرد/محرك المخزون) وشاشات الكاش (النثرية، إيداعات المعادي). يتلقى تنبيهات النقص وإعادة الطلب. <strong>العقوبة:</strong> ربع يوم راتب عن كل إيداع أسبوعي مفقود؛ نصف يوم إذا غاب جرد نهاية الشهر.",
+          "<strong>💰 مدير الميزانية والمخزون</strong> — يدير النثرية، ويسجّل إيداع كاش الصراف الآلي الأسبوعي بالمعادي، ويقدّم جرد نهاية الشهر (بعد آخر بيع في الشهر وقبل فتح الدرج يوم ١؛ يوم ١ يُضبط تاريخ الجرد تلقائياً على آخر يوم في الشهر السابق حتى يُفتح الدرج). يحصل على وصول كامل لكل شاشات المخزون (الأصناف، الموردون، إعادة الطلب، الهدر، المشتريات، جرد/محرك المخزون) وشاشات الكاش (النثرية، إيداعات المعادي). يتلقى تنبيهات النقص وإعادة الطلب. <strong>العقوبة:</strong> ربع يوم راتب عن كل إيداع أسبوعي مفقود؛ نصف يوم إذا غاب جرد نهاية الشهر.",
         ] },
         { type: "subheader", text: "كيف تعمل المكافأة" },
         { type: "para", text: "رئيس البريستا الذي يحمل دوراً يُحتسب أداؤه ضمن مؤشر القيادة الخاص به (وزن 20% — انظر القسم 12). أما البريستا العادي الذي يحمل دوراً فيحصل بدلاً من ذلك على <strong>مكافأة راتب ثابتة 10%</strong> عن الأسابيع التي كان فيها على الشيفت ذلك الشهر، ولا يتأثر مؤشر أدائه بالدور." },
@@ -24791,6 +24821,7 @@ routes.app_guide = function (u) {
       en_steps: [
         "Tap <strong>Inventory Count</strong> to record a physical stock take for a branch.",
         "Pick the <strong>branch</strong> and the date you're counting <strong>as of</strong>.",
+        "<strong>End-of-month count:</strong> count after the last sale and submit straight away, before the drawer opens the next morning. On the 1st, until that branch's drawer is opened in Counterpoint, the date is set to the last day of the previous month automatically. Once the drawer is open (or a sale is rung up), it switches back to today.",
         "Every active item shows its <strong>theoretical stock</strong> as a placeholder — calculated automatically as <em>last count + purchases logged since − waste logged since</em> — plus a days-of-cover estimate (a red badge means it's running low).",
         "Type the <strong>actual quantity you counted</strong> for each item. Leave an item blank if you didn't count it — the app keeps its last known number.",
         "Tap <strong>Submit count</strong>. This becomes the new baseline: from this moment, stock for every item is recalculated as your count + purchases after − waste after, until the next count.",
@@ -24800,6 +24831,7 @@ routes.app_guide = function (u) {
       ar_steps: [
         "اضغط على <strong>جرد المخزون</strong> لتسجيل عدّ فعلي للمخزون في أحد الفروع.",
         "اختر <strong>الفرع</strong> وتاريخ الجرد.",
+        "<strong>جرد نهاية الشهر:</strong> اجرد بعد آخر عملية بيع وأرسل فوراً، قبل فتح الدرج في الصباح التالي. يوم ١ من الشهر، وحتى فتح درج الفرع في Counterpoint، يُضبط التاريخ تلقائياً على آخر يوم في الشهر السابق. بعد فتح الدرج (أو تسجيل أي بيع) يعود إلى تاريخ اليوم.",
         "يظهر لكل صنف نشط <strong>المخزون النظري</strong> كقيمة مبدئية — يُحسب تلقائياً كـ <em>آخر جرد + المشتريات منذ ذلك الحين − الهدر منذ ذلك الحين</em> — مع تقدير أيام التغطية المتبقية (شارة حمراء تعني أنه على وشك النفاد).",
         "أدخل <strong>الكمية الفعلية التي عددتها</strong> لكل صنف. اترك الصنف فارغاً إذا لم تعدّه — يحتفظ التطبيق بآخر رقم معروف له.",
         "اضغط <strong>إرسال الجرد</strong>. يصبح هذا هو الأساس الجديد: من الآن، يُحسب مخزون كل صنف كـ جردك + المشتريات بعده − الهدر بعده، حتى الجرد التالي.",
