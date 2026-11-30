@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-056 -->
+<!-- CB_BUILD:20261130-058 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-056";
+  var BUILD = "20261130-058";
   (function() {
     function checkFresh() {
       try {
@@ -888,6 +888,8 @@ function zawyaHidden() { return _brToday() >= ZAWYA_HIDDEN_FROM; }
 function isHiddenBranch(b) { return zawyaHidden() && canonBranch(b) === "zawya"; }
 function shownBranches(list) { return (list || []).filter(b => !isHiddenBranch(b)); }
 function notHiddenBranchRow(r) { return !r || !isHiddenBranch(r.branch); }
+// Strip "(zawya)" style branch tags out of free-text labels once Zawya is hidden.
+function hideZawyaText(t) { return zawyaHidden() ? String(t == null ? "" : t).replace(/\s*\(zawya\)/gi, "").replace(/\bzawya\s*/gi, "") : t; }
 function hasVenueShare(b) { b = String(b || "").toLowerCase(); return b === "zawya" || b === "ox"; }
 function canonBranch(raw) {
   const s = String(raw || "").trim().toLowerCase();
@@ -5787,6 +5789,7 @@ routes.data_management = function (u) {
       for (const r of (state[t.key] || [])) {
         if (hideTest && r.is_test) continue;
         const date = _dmISO(t.dateOf(r));
+        if (!notHiddenBranchRow(r)) continue;
         const day = _dmDay(date);
         if (fromDate && day && day < fromDate) continue;
         if (toDate && day && day > toDate) continue;
@@ -6091,7 +6094,7 @@ function headBaristaMissingAlert(u) {
 routes.home = function (u) {
   const wrap = el("div", {});
   const branchInfo = u.role === "accountant" ? "all branches (accountant)"
-                   : (u.branches && u.branches.length) ? `branches: ${u.branches.map(branchLabel).join(", ")}`
+                   : shownBranches(u.branches).length ? `branches: ${shownBranches(u.branches).map(branchLabel).join(", ")}`
                    : (["barista","head_barista"].includes(u.role) ? "rotates (Maadi + OX)" : "no branches assigned");
   wrap.appendChild(el("div", { class: "banner-arch" }, [ `Signed in as `, el("b", {}, u.name), ` · ${branchInfo}`]));
 
@@ -6105,7 +6108,7 @@ routes.home = function (u) {
 
   // ── Notifications tile (all roles) ──
   const _activeAlertCount = (state.inv_engine_alerts || [])
-    .filter(a => !a.dismissed).length;
+    .filter(a => !a.dismissed && notHiddenBranchRow(a)).length;
   function _suggTile(u) {
     const isOwner = u.role === "owner" || u.role === "accountant";
     const count = isOwner
@@ -6376,6 +6379,7 @@ routes.home = function (u) {
   // "notified_head_barista" action has been logged yet.
   if (u.role === "barista" || u.role === "head_barista") {
     const pending = (state.alert_log || []).filter(a => {
+      if (!notHiddenBranchRow(a)) return false;
       if (isReorderResolved(a.item_id, a.date)) return false;
       if (isReorderActionedByCalling(a.key)) return false;
       const hasAnyAction = (state.reorder_actions || []).some(r => r.alert_key === a.key && (r.called_supplier || r.notified_head_barista));
@@ -6727,7 +6731,7 @@ routes.waste_list = function (u) {
   // Always show entries the viewer personally submitted, regardless of branch —
   // stale JWT claims (branches only refresh on token renewal) can otherwise hide
   // a user's own just-submitted entry from their own log.
-  const mine = state.waste.filter(w => u.role === "owner" || u.role === "accountant" || w.by === u.id || (u.branches||[]).includes(w.branch))
+  const mine = state.waste.filter(notHiddenBranchRow).filter(w => u.role === "owner" || u.role === "accountant" || w.by === u.id || (u.branches||[]).includes(w.branch))
     .sort((a,b) => b.at.localeCompare(a.at)).slice(0, 200);
   if (mine.length === 0) list.appendChild(el("div", { class: "muted" }, T("No entries yet.","لا توجد سجلات بعد.")));
   mine.sort((a, b) => String(a.branch || "").localeCompare(String(b.branch || "")) || b.at.localeCompare(a.at));
@@ -8010,7 +8014,7 @@ routes.reorder_action_list = function (u) {
 
   // Build enriched list of all alerts from last 30 days
   const cutoff = new Date(Date.now() - 30 * 86400000).toISOString().slice(0,10);
-  const alerts = state.alert_log.filter(a => a.date >= cutoff).sort((a,b) => b.date.localeCompare(a.date));
+  const alerts = state.alert_log.filter(a => a.date >= cutoff && notHiddenBranchRow(a)).sort((a,b) => b.date.localeCompare(a.date));
 
   if (alerts.length === 0) {
     wrap.appendChild(el("div", { class: "card muted", style: { textAlign: "center", padding: "32px 16px" } }, T("No low-stock alerts in the last 30 days.","لا توجد تنبيهات نقص مخزون في آخر 30 يوماً.")));
@@ -8622,7 +8626,7 @@ routes.inventory_prices = function (u) {
     card.appendChild(el("div", { class: "muted small", style: { marginBottom: "6px" } },
       T("Bought from a supplier other than the normal one. They do not change the prices below. Shown here so you can see what was bought, the bottle size and the real cost.",
         "اشتريت من مورد غير المعتاد. لا تغيّر الأسعار أدناه. تظهر هنا لتعرف ما اشتُري وحجم العبوة والتكلفة الحقيقية.")));
-    for (const { p, l, d } of subs.slice(0, 15)) {
+    for (const { p, l, d } of subs.filter(x => notHiddenBranchRow(x.p)).slice(0, 15)) {
       const real = d.subPack;
       const per = Number(l.unit_price) > 0 ? Number(l.unit_price) / real : 0;
       const stored = Number(l.pack_size_canonical) || 0;
@@ -9565,7 +9569,7 @@ routes.purchase_list = function (u) {
       T("📋 No-receipt purchases report","📋 تقرير المشتريات بدون فاتورة")));
   }
   const list = el("div", { class: "list" });
-  const visible = state.purchases.filter(p => u.role === "owner" || u.role === "accountant" || p.by === u.id || (u.branches||[]).includes(p.branch))
+  const visible = state.purchases.filter(notHiddenBranchRow).filter(p => u.role === "owner" || u.role === "accountant" || p.by === u.id || (u.branches||[]).includes(p.branch))
     .sort((a,b) => b.at.localeCompare(a.at));
   state.deleted_purchases = state.deleted_purchases || [];
 
@@ -9636,7 +9640,7 @@ routes.purchase_list = function (u) {
           p.no_receipt ? el("span", { class: "pill", style: { background: "var(--warn)", color: "#fff", marginLeft: "6px" } }, T("No receipt","بدون فاتورة")) : null,
           p.split_group ? el("span", { class: "pill", style: { background: "var(--accent)", color: "#fff", marginLeft: "6px" } }, T(`Shared · ${p.split_pct}%`, `مشتركة · ${p.split_pct}%`)) : null]),
         el("div", { class: "sub" }, T(
-          `${p.branch || "—"} · ${p.date} · ${p.lines.length} line(s) · ${p.paid_by}${p.split_group ? ` · split with ${p.split_with}` : ""}`,
+          `${p.branch || "—"} · ${p.date} · ${p.lines.length} line(s) · ${p.paid_by}${p.split_group && !isHiddenBranch(p.split_with) ? ` · split with ${p.split_with}` : ""}`,
           `${p.branch || "—"} · ${p.date} · ${p.lines.length} بند · ${p.paid_by}${p.split_group ? ` · مقسومة مع ${p.split_with}` : ""}`)),
         el("div", { class: "sub" }, T(`by ${p.by_name} · ${fmtDate(p.at)}`, `بواسطة ${p.by_name} · ${fmtDate(p.at)}`)),
       ]),
@@ -9747,7 +9751,7 @@ routes.purchase_no_receipt_report = function (u) {
 
   function draw() {
     body.innerHTML = "";
-    const flagged = state.purchases.filter(p => p.no_receipt && notTest(p) &&
+    const flagged = state.purchases.filter(p => p.no_receipt && notTest(p) && notHiddenBranchRow(p) &&
       (!month || p.date.slice(0,7) === month))
       .sort((a,b) => b.at.localeCompare(a.at));
 
@@ -10487,7 +10491,7 @@ routes.salaries = function (u) {
         const salaryBox = el("div", { class: "kv", style: p.active ? {} : { opacity: ".6", fontStyle: "italic" } }, [
           el("div", { class: "k" }, [
             el("div", {}, nameLabel),
-            el("div", { class: "muted small" }, `${T(p.role === "head_barista" ? "Head barista" : "Barista", p.role === "head_barista" ? "رئيس بريستا" : "بريستا")} · ${(p.branches||[]).join(", ")}`),
+            el("div", { class: "muted small" }, `${T(p.role === "head_barista" ? "Head barista" : "Barista", p.role === "head_barista" ? "رئيس بريستا" : "بريستا")} · ${shownBranches(p.branches).join(", ")}`),
           ]),
           el("div", { class: "v" }, money(getSalaryForMonth(p.id, month))),
         ]);
@@ -10924,7 +10928,7 @@ routes.salaries = function (u) {
       for (const r of paidThis) {
         const row = el("div", { class: "kv", style: { alignItems: "center" } }, [
           el("div", { class: "k" }, [
-            el("div", {}, `${r.recipient || "—"} · ${r.month || ""} · ${r.branch || ""}`),
+            el("div", {}, `${r.recipient || "—"} · ${r.month || ""} · ${isHiddenBranch(r.branch) ? "" : (r.branch || "")}`),
             el("div", { class: "muted small" }, `${fmtDate(r.at)} · by ${r.by_name || r.by || "—"}${r.note ? " · " + r.note : ""}`),
           ]),
           el("div", { class: "v" }, money(r.amount)),
@@ -15126,7 +15130,7 @@ routes.bank = function (u) {
       for (const e of _owedOpen) {
         const rowEl = el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", padding: "8px 0", borderBottom: "1px solid var(--border)" } }, [
           el("div", { style: { flex: "1", minWidth: "0" } }, [
-            el("div", { style: { fontWeight: "600", fontSize: "13px" } }, `${money(e.amount)} · ${e.label || (srcLabel[e.source] || e.source)}`),
+            el("div", { style: { fontWeight: "600", fontSize: "13px" } }, `${money(e.amount)} · ${hideZawyaText(e.label || (srcLabel[e.source] || e.source))}`),
             el("div", { class: "muted small" }, `${srcLabel[e.source] || e.source} · ${e.date || "—"} · ${e.by_name || "—"}${e.partial_repaid ? ` · ${money(e.partial_repaid)} already repaid` : ""}`),
           ]),
           el("div", { style: { display: "flex", gap: "4px", flexShrink: "0" } }, [
@@ -15151,7 +15155,7 @@ routes.bank = function (u) {
       const doneWrap = el("div", { style: { display: "none", marginTop: "8px" } });
       for (const e of _owedDone) {
         doneWrap.appendChild(el("div", { class: "muted small", style: { padding: "3px 0" } },
-          `✓ ${money(e.amount)}${e.split_from ? " (partial)" : ""} · ${e.label || (srcLabel[e.source] || e.source)} · reimbursed ${fmtDate(e.reimbursed_at)} to ${e.by_name || "—"}`));
+          `✓ ${money(e.amount)}${e.split_from ? " (partial)" : ""} · ${hideZawyaText(e.label || (srcLabel[e.source] || e.source))} · reimbursed ${fmtDate(e.reimbursed_at)} to ${e.by_name || "—"}`));
       }
       const doneBtn = el("button", { class: "btn ghost small", style: { marginTop: "8px" }, onClick: () => {
         showDone = !showDone; doneWrap.style.display = showDone ? "" : "none";
@@ -15267,8 +15271,8 @@ routes.bank = function (u) {
     }[r.type] || r.type;
     return el("div", { class: "row" }, [
       el("div", { class: "grow" }, [
-        el("div", { class: "title" }, `${r.supplier || "—"} — ${money(r.amount)}`),
-        el("div", { class: "sub" }, `${r.date} · ${typeLabel}${r.note ? ` · ${r.note}` : ""}`),
+        el("div", { class: "title" }, `${hideZawyaText(r.supplier || "—")} — ${money(r.amount)}`),
+        el("div", { class: "sub" }, `${r.date} · ${typeLabel}${r.note ? ` · ${hideZawyaText(r.note)}` : ""}`),
         el("div", { class: "sub" }, `by ${r.by_name || "—"} · ${fmtDate(r.at)}`),
       ]),
       (r.type === "petty_cash_topup" && u.role === "owner")
@@ -15680,6 +15684,7 @@ routes.sales_import = function (u) {
     stateCard.appendChild(el("div", { class: "muted small", style: { textTransform: "uppercase", letterSpacing: "1px" } }, "Sales already in the app"));
     const byKey = new Map();
     for (const s of state.sales) {
+      if (!notHiddenBranchRow(s)) continue;
       const br = (s.branch || "").toLowerCase();
       const m = (s.date || "").slice(0,7);
       const k = br + "|" + m;
@@ -17768,8 +17773,8 @@ routes.users = function (u) {
     .sort((a,b) => a.name.localeCompare(b.name));
 
   function renderStaffRow(usr) {
-    const brText = (usr.branches && usr.branches.length)
-      ? usr.branches.map(branchLabel).join(", ")
+    const brText = shownBranches(usr.branches).length
+      ? shownBranches(usr.branches).map(branchLabel).join(", ")
       : (["barista","head_barista"].includes(usr.role) ? "rotates (Maadi + OX)" : "\u2014");
     const extra = (usr.extra_access || []).length;
     const deny  = (usr.deny_access  || []).length;
@@ -18991,7 +18996,7 @@ routes.dashboard = function (u, params) {
         // Grouped by branch (not a flat month-sorted list) so it's easy to see, for each
         // branch, exactly which months are loaded and what they made — e.g. to confirm a
         // freshly-uploaded month actually landed under the right branch.
-        const branchesForDiag = [...branchSet].filter(b => b && b !== "events").sort();
+        const branchesForDiag = [...branchSet].filter(b => b && b !== "events" && !isHiddenBranch(b)).sort();
         for (const b of branchesForDiag) {
           const monthsForBranch = [...salesIndex.entries()]
             .filter(([k]) => k.startsWith(b + "|"))
@@ -20209,6 +20214,7 @@ routes.cleaning_log_list = function (u) {
   wrap.appendChild(missingDaysCard(u, { title: T("Missing days per month — cleaning log","الأيام الناقصة — سجل النظافة"), rows: state.cleaning_logs, dayOf: c => c.date }));
   const mine = state.cleaning_logs
     .filter(c => u.role === "owner" || u.role === "accountant" || c.by === u.id || (u.branches||[]).includes(c.branch))
+    .filter(notHiddenBranchRow)
     .sort((a, b) => b.at.localeCompare(a.at))
     .slice(0, 100);
 
@@ -20706,7 +20712,8 @@ routes.signin_stamp_list = function (u) {
     } }));
   const isAdmin = u.role === "owner" || u.role === "accountant";
   const all = state.signin_stamps
-    .filter(s => isAdmin || s.by === u.id || (u.branches||[]).includes(s.branch));
+    .filter(s => isAdmin || s.by === u.id || (u.branches||[]).includes(s.branch))
+    .filter(notHiddenBranchRow);
 
   const selStyle = { padding: "6px 8px", borderRadius: "8px", border: "1px solid var(--border)", background: "var(--surface)", color: "inherit", fontSize: "13px" };
 
@@ -29010,7 +29017,7 @@ routes.notifications = function (u) {
 
   // ── Pre-compute data for badge counts ──────────────────────
   const allEngineAlerts = (state.inv_engine_alerts || [])
-    .slice()
+    .filter(notHiddenBranchRow)
     .sort((a, b) => {
       if (!a.dismissed && b.dismissed) return -1;
       if (a.dismissed && !b.dismissed) return 1;
@@ -29023,7 +29030,7 @@ routes.notifications = function (u) {
 
   const cutoff = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
   const legacyAlerts = (state.alert_log || [])
-    .filter(a => a.date >= cutoff)
+    .filter(a => a.date >= cutoff && notHiddenBranchRow(a))
     .slice()
     .sort((a, b) => b.date.localeCompare(a.date));
 
