@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-026 -->
+<!-- CB_BUILD:20261130-027 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-026";
+  var BUILD = "20261130-027";
   (function() {
     function checkFresh() {
       try {
@@ -11280,6 +11280,7 @@ function cpAttendanceCard(u, canEnter) {
     cover:   ["🔁", T("Covered by someone else","غطّاه زميل"), "var(--muted)"],
     closed:  ["🔒", T("Branch closed","الفرع مغلق"), "var(--muted)"],
     pending: ["⏳", T("Not clocked in yet","لم يسجّل بعد"), "var(--warn)"],
+    stillin: ["⚠", T("Still clocked in from an earlier day (never clocked out) — arrival unknown, check by hand","ما زال مسجّلاً من يوم سابق (لم يسجّل انصراف) — وقت الوصول غير معروف، راجعوه يدوياً"), "var(--warn)"],
     nofeed:  ["⚠", T("No Counterpoint data for this day yet — nothing applied","لا توجد بيانات من Counterpoint لهذا اليوم بعد"), "var(--warn)"],
   };
   const body = el("div", {});
@@ -23092,7 +23093,7 @@ routes.handbook = function (u) {
       content: [
         { type: "para", text: "Attendance is recorded on the Counterpoint till's Time clock. The Operations App no longer has a Sign-In Stamp or clock-in photo. Every barista clocks in for every shift — morning AND evening — with their own 4-digit till PIN the moment they arrive, and clocks out when they leave. The Time clock is the official attendance record and is what payroll reads." },
         { type: "subheader", text: "How to Clock In and Out" },
-        { type: "bullets", items: ["On the till, open Register → Time clock.", "Arriving: type your own 4-digit till PIN and tap \"Start shift with PIN\".", "Leaving: type your PIN and tap \"End shift with PIN\".", "Never clock in or out for anyone else — each PIN records only its owner's hours.", "Forgot your PIN, or the till is down? Tell your head barista straight away so your arrival time is noted."] },
+        { type: "bullets", items: ["On the till, open Register → Time clock.", "Arriving: type your own 4-digit till PIN and tap \"Start shift with PIN\".", "Leaving: type your PIN and tap \"End shift with PIN\". Always clock out — if you are still clocked in from yesterday, the till cannot record today's arrival and the day is flagged for the owner to check.", "Never clock in or out for anyone else — each PIN records only its owner's hours.", "Forgot your PIN, or the till is down? Tell your head barista straight away so your arrival time is noted."] },
         { type: "subheader", text: "What counts as \"on time\"" },
         { type: "para", text: "\"Late\" is the number of minutes between your Counterpoint clock-in and your branch's opening time for that shift — the same time shown on your Weekly Schedule. That time is set by management each month and can change, so the rules below are written relative to it, never to a fixed clock time." },
         { type: "subheader", text: "Late Penalties" },
@@ -23105,7 +23106,7 @@ routes.handbook = function (u) {
       ar_content: [
         { type: "para", text: "يُسجَّل الحضور على ساعة الحضور (Time clock) في كاشير Counterpoint. لم يعد في تطبيق العمليات بصمة حضور أو صورة تسجيل حضور. يسجّل كل باريستا حضوره في كل شيفت — الصباحي والمسائي — برقم الـ PIN الخاص به (4 أرقام) فور وصوله، ويسجّل انصرافه عند المغادرة. ساعة الحضور هي سجل الحضور الرسمي وهي ما يعتمد عليه حساب الرواتب." },
         { type: "subheader", text: "كيفية تسجيل الحضور والانصراف" },
-        { type: "bullets", items: ["على الكاشير، افتح Register ← Time clock.", "عند الوصول: اكتب رقم الـ PIN الخاص بك (4 أرقام) واضغط \"Start shift with PIN\".", "عند المغادرة: اكتب رقم الـ PIN واضغط \"End shift with PIN\".", "لا تسجّل حضور أو انصراف أي شخص آخر أبداً — كل PIN يسجّل ساعات صاحبه فقط.", "نسيت الـ PIN أو الكاشير لا يعمل؟ أبلغ رئيس البريستا فوراً ليُسجَّل وقت وصولك."] },
+        { type: "bullets", items: ["على الكاشير، افتح Register ← Time clock.", "عند الوصول: اكتب رقم الـ PIN الخاص بك (4 أرقام) واضغط \"Start shift with PIN\".", "عند المغادرة: اكتب رقم الـ PIN واضغط \"End shift with PIN\". سجّل انصرافك دائماً — إذا بقيت مسجّلاً من الأمس لا يستطيع الكاشير تسجيل وصولك اليوم ويُحال اليوم للمالك للمراجعة.", "لا تسجّل حضور أو انصراف أي شخص آخر أبداً — كل PIN يسجّل ساعات صاحبه فقط.", "نسيت الـ PIN أو الكاشير لا يعمل؟ أبلغ رئيس البريستا فوراً ليُسجَّل وقت وصولك."] },
         { type: "subheader", text: "ما الذي يُعتبر \"في الموعد\"" },
         { type: "para", text: "\"التأخير\" هو عدد الدقائق بين تسجيل حضورك على Counterpoint وموعد فتح فرعك لذلك الشيفت — نفس الموعد الظاهر في جدولك الأسبوعي. تُحدده الإدارة كل شهر وقد يتغير، لذلك القواعد أدناه مكتوبة بالنسبة له وليس لساعة ثابتة." },
         { type: "subheader", text: "خصومات التأخير" },
@@ -25792,6 +25793,9 @@ function cpAttendanceForDay(ds, data) {
       row.entryId = mine[0].e.id;
       row.status = row.minsLate <= 10 ? "ontime" : "late";
     } else if (isBranchClosed(branch, ds)) row.status = "closed";
+    // Never clocked out from an earlier day, so Counterpoint wouldn't take a new clock-in → arrival time unknown.
+    // Flagged for the owner / head barista to check; never an automatic no show.
+    else if (data.entries.some(e => e.localDate < ds && cpStaffUid(e) === uid && (!e.clockOut || _cairoDate(e.clockOut) >= ds))) row.status = "stillin";
     else if ((state.leaves || []).some(l => l.user_id === uid && l.status === "approved" && l.from_date <= ds && (l.to_date || l.from_date) >= ds)) row.status = "leave";
     else if (ds >= today) row.status = "pending";
     else if (!feedOk) row.status = "nofeed";
