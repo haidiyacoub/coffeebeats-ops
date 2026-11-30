@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-190 -->
+<!-- CB_BUILD:20261130-263 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-190";
+  var BUILD = "20261130-263";
   (function() {
     function checkFresh() {
       try {
@@ -4129,7 +4129,7 @@ function varianceByItemBlock(o) {
   });
   return box;
 }
-async function buildVarianceByItem({ branch, fromDay, toDay, theoRows, unitCost, sales }) {
+async function buildVarianceByItem({ branch, fromDay, toDay, theoRows, unitCost, sales, branchPurchases }) {
   await loadCpSales();
   const locId = branch === "maadi" ? _cp.maadiId : (_cp.locIds || {})[branch];
   const goLive = CP_GO_LIVE[branch] || (locId ? "0000" : "9999");
@@ -4156,25 +4156,40 @@ async function buildVarianceByItem({ branch, fromDay, toDay, theoRows, unitCost,
   try { _cp.sales = cpRows.concat(pseudo); _cp.ver = "var" + Date.now(); usage = cpSalesUsage("", branch); }
   finally { _cp.sales = keep.sales; _cp.ver = keep.ver; _cpUsageMemo = null; }
   const used = usage.byItem;
-  const rows = [];
+  // Purchases in the SAME window as the counts and sales (after the opening count's day through the closing
+  // count's day) — the month-wide purchase total would count stock bought after the closing count as "used".
+  const winPurch = {};
+  if (branch !== "events") {
+    for (const p of (branchPurchases || [])) {   // this branch's non-test purchases (the dashboard's own branch match)
+      const d = normalizeDate(p.date).slice(0, 10);
+      if (!(d > fromDay && d <= toDay)) continue;
+      for (const l of (p.lines || [])) if (l.inv_item_id) winPurch[l.inv_item_id] = (winPurch[l.inv_item_id] || 0) + (Number(l.qty_canonical) || 0);
+    }
+  }
+  const rows = [], uncounted = [];
   let totVar = 0, totCounts = 0, totSales = 0;
   for (const it of state.items) {
-    const t = theoRows[it.id]; if (!t) continue;
+    const t0 = theoRows[it.id]; if (!t0) continue;
+    const t = branch !== "events" ? { ...t0, p: winPurch[it.id] || 0 } : t0;
     const byCounts = t.o + t.p - t.c, bySales = used[it.id] || 0;
     if (!byCounts && !bySales) continue;
     const cost = unitCost(it.id);
     const diff = byCounts - bySales;
     const v = cost != null ? diff * cost : null;
+    // Not counted at close: the closing figure is just the opening carried over, so "used by counts" is only
+    // what was bought. Shown apart and kept out of the total — it isn't a measured variance.
+    if (t.counted === false) { uncounted.push({ it, t, byCounts, bySales, diff, cost, v }); continue; }
     if (v != null) { totVar += v; totCounts += byCounts * cost; totSales += bySales * cost; }
     rows.push({ it, t, byCounts, bySales, diff, cost, v });
   }
   rows.sort((a, b) => Math.abs(b.v || 0) - Math.abs(a.v || 0));
+  uncounted.sort((a, b) => Math.abs(b.v || 0) - Math.abs(a.v || 0));
   const fmt = (n) => (Math.round(n * 10) / 10).toLocaleString();
   const wrap = el("div", {});
   wrap.appendChild(el("h3", { style: { margin: "6px 0" } }, "Variance by item"));
   wrap.appendChild(el("div", { class: "muted small" },
     `Sales ${fromDay < toDay ? `after ${fromDay} through ${toDay}` : ""}: ${cpRows.length} Counterpoint sale(s)${pseudo.length ? ` + ${pseudo.length} Foodics row(s)` : ""}. ` +
-    `Used by counts = opening + purchases − closing. Used by sales = items sold × recipe. Negative = counts show LESS used than sales imply (unlogged purchase, closing count too high, or recipe heavier than what's poured). ` +
+    `Used by counts = opening + purchases (logged in the same window) − closing. Used by sales = items sold × recipe. Negative = counts show LESS used than sales imply (unlogged purchase, closing count too high, or recipe heavier than what's poured). ` +
     `Valued at Inventory Prices, so the total differs from the menu-cost figure above.`));
   wrap.appendChild(el("div", { class: "kv", style: { marginTop: "6px" } }, [ el("div", { class: "k" }, "Used by counts − used by sales (at ingredient cost)"), el("div", { class: "v", style: { fontWeight: "700" } }, money(totVar)) ]));
   wrap.appendChild(el("div", { class: "muted small" }, `Used by counts ${money(totCounts)} · used by sales ${money(totSales)}`));
@@ -4183,15 +4198,25 @@ async function buildVarianceByItem({ branch, fromDay, toDay, theoRows, unitCost,
     `Not costed: ${unm.length ? "products with no recipe — " + unm.slice(0, 12).join(", ") + (unm.length > 12 ? "…" : "") : ""}${unm.length && unmI.length ? " · " : ""}${unmI.length ? "ingredients with no ops item — " + unmI.slice(0, 12).join(", ") : ""}`));
   const tbl = el("table", { class: "tbl", style: { width: "100%", fontSize: "12px", marginTop: "8px" } });
   tbl.appendChild(el("tr", {}, ["Item", "Opening", "+ Purchases", "− Closing", "= Used (counts)", "Used (sales)", "Difference", "Value"].map(h => el("th", { style: { textAlign: h === "Item" ? "left" : "right" } }, h))));
-  for (const r of rows) {
-    const flag = r.t.counted === false ? " ⚠ not counted at close" : "";
-    tbl.appendChild(el("tr", {}, [
-      el("td", {}, `${r.it.name} (${r.it.unit || ""})${flag}`),
+  const addRows = (t, list) => { for (const r of list) {
+    t.appendChild(el("tr", {}, [
+      el("td", {}, `${r.it.name} (${r.it.unit || ""})`),
       ...[r.t.o, r.t.p, r.t.c, r.byCounts, r.bySales, r.diff].map(n => el("td", { style: { textAlign: "right" } }, fmt(n))),
       el("td", { style: { textAlign: "right", fontWeight: "700", color: r.v == null ? "" : r.v < 0 ? "var(--bad)" : r.v > 0 ? "var(--warn)" : "" } }, r.v == null ? "no price" : money(r.v)),
     ]));
-  }
+  } };
+  addRows(tbl, rows);
   wrap.appendChild(el("div", { style: { overflowX: "auto" } }, [tbl]));
+  if (uncounted.length) {
+    const det = el("details", { style: { marginTop: "10px" } });
+    det.appendChild(el("summary", { class: "muted small", style: { cursor: "pointer", color: "var(--warn)" } },
+      `⚠ ${uncounted.length} item(s) not counted at close — not in the total above (their closing is the opening carried over, so "used" is just what was bought). Count them next time to measure them.`));
+    const t2 = el("table", { class: "tbl", style: { width: "100%", fontSize: "12px", marginTop: "6px", opacity: "0.8" } });
+    t2.appendChild(tbl.firstChild.cloneNode(true));
+    addRows(t2, uncounted);
+    det.appendChild(el("div", { style: { overflowX: "auto" } }, [t2]));
+    wrap.appendChild(det);
+  }
   return wrap;
 }
 
@@ -19526,7 +19551,7 @@ routes.dashboard = function (u, params) {
       (opening && closing && closing.id !== opening.id) ? el("div", { class: "muted small" },
         `Opening count: ${_snapDay(opening)} (${opening.created_by_name || "—"}) · Closing count: ${_snapDay(closing)} (${closing.created_by_name || "—"})`) : null,
       (opening && closing && closing.id !== opening.id && branch !== "events")
-        ? varianceByItemBlock({ branch, opening, closing, fromDay: (_snapDay(opening) === monthStart ? localISODate(new Date(new Date(monthStart + "T12:00:00").getTime() - 86400000)) : _snapDay(opening)), toDay: _snapDay(closing), theoRows, unitCost: lastUnitCost, sales })
+        ? varianceByItemBlock({ branch, opening, closing, fromDay: (_snapDay(opening) === monthStart ? localISODate(new Date(new Date(monthStart + "T12:00:00").getTime() - 86400000)) : _snapDay(opening)), toDay: _snapDay(closing), theoRows, unitCost: lastUnitCost, sales, branchPurchases: state.purchases.filter(p => notTest(p) && branchKey(p.branch) === branch) })
         : null,
     ].filter(Boolean)));
 
