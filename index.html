@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-014 -->
+<!-- CB_BUILD:20261130-026 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-014";
+  var BUILD = "20261130-026";
   (function() {
     function checkFresh() {
       try {
@@ -25799,11 +25799,12 @@ function cpAttendanceForDay(ds, data) {
     rows.push(row);
   }
   rows.sort((a, b) => a.branch.localeCompare(b.branch) || a.open.localeCompare(b.open) || a.name.localeCompare(b.name));
-  // Someone not on the roster who clocked in at that branch covers one absent barista (earliest shift first).
+  // A staff member not on the roster who clocked in at that branch covers one absent barista (earliest shift first).
+  // Only clock-ins linked to a staff member count — a shared login (e.g. "coffeebeats") or an unlinked name never covers.
   const pool = {};
   entries.forEach(e => {
     const b = data.locs[e.locationId], uid = cpStaffUid(e);
-    if (b && !rosteredAt(b).has(uid)) (pool[b] = pool[b] || new Set()).add(uid || _cpStaffKey(e));
+    if (b && uid && !rosteredAt(b).has(uid)) (pool[b] = pool[b] || new Set()).add(uid);
   });
   rows.forEach(r => {
     if (!["noshow", "nofeed", "pending"].includes(r.status) || !pool[r.branch] || !pool[r.branch].size) return;
