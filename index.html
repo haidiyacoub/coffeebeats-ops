@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-027 -->
+<!-- CB_BUILD:20261130-056 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-027";
+  var BUILD = "20261130-056";
   (function() {
     function checkFresh() {
       try {
@@ -880,6 +880,14 @@ const BRANCH_LIFECYCLE = {
 };
 const ALL_BRANCHES = ["maadi", "ox", "zawya"];
 const BRANCH_LABELS = { maadi: "Maadi", zawya: "Zawya (archive)", ox: "OX" };
+// From 2026-12-01 Zawya is hidden everywhere in the app (Haïdi, 2026-11-30: "I don't want to see Zawya
+// anywhere"). Its records stay in Firestore untouched — nothing deleted or re-keyed — they are just no
+// longer shown, offered in pickers, or counted in dashboards/P&L. Remove this switch to bring it back.
+const ZAWYA_HIDDEN_FROM = "2026-12-01";
+function zawyaHidden() { return _brToday() >= ZAWYA_HIDDEN_FROM; }
+function isHiddenBranch(b) { return zawyaHidden() && canonBranch(b) === "zawya"; }
+function shownBranches(list) { return (list || []).filter(b => !isHiddenBranch(b)); }
+function notHiddenBranchRow(r) { return !r || !isHiddenBranch(r.branch); }
 function hasVenueShare(b) { b = String(b || "").toLowerCase(); return b === "zawya" || b === "ox"; }
 function canonBranch(raw) {
   const s = String(raw || "").trim().toLowerCase();
@@ -890,10 +898,10 @@ function canonBranch(raw) {
 }
 function branchLabelAr(b) { b = String(b || "").toLowerCase(); return b === "maadi" ? "معادي" : b === "ox" ? "OX" : b === "zawya" ? "Zawya (أرشيف)" : (b || "—"); }
 // Second branch shown beside Maadi in month-based tables: Zawya (archive) before Nov 2026, OX from Nov 2026.
-function secondBranchForMonth(m) { return String(m || "") >= "2026-11" ? "ox" : "zawya"; }
+function secondBranchForMonth(m) { return (zawyaHidden() || String(m || "") >= "2026-11") ? "ox" : "zawya"; }
 function branchLabel(b) { b = String(b || "").toLowerCase(); return BRANCH_LABELS[b] || (b ? b[0].toUpperCase() + b.slice(1) : "—"); }
 function _brToday() { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); }
-function allBranches() { return ALL_BRANCHES.slice(); }
+function allBranches() { return shownBranches(ALL_BRANCHES); }
 // Branches that can take entries on a date (pre-opening setup window through last trading day).
 function activeBranches(ds) {
   ds = ds || _brToday();
@@ -902,7 +910,7 @@ function activeBranches(ds) {
 // Branches that have started up to a date, including ones that have since closed (dashboards, P&L, history).
 function reportBranches(ds) {
   ds = ds || _brToday();
-  return ALL_BRANCHES.filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return !l.setup || ds >= l.setup; });
+  return shownBranches(ALL_BRANCHES).filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return !l.setup || ds >= l.setup; });
 }
 // True when the branch is not trading on that date (before opening or after closing).
 function branchOutsideLifecycle(branch, ds) {
@@ -915,6 +923,7 @@ function branchOutsideLifecycle(branch, ds) {
 // downstream re-render. The picker itself is rebuilt each click, so the highlight
 // always reflects the active branch.
 function makeBranchPicker(branches, getCurrent, onPick) {
+  branches = shownBranches(branches);
   const wrap = el("div", { class: "tabs" });
   function repaint() {
     wrap.innerHTML = "";
@@ -6306,7 +6315,7 @@ routes.home = function (u) {
     })();
     tiles.appendChild(sectionHeader("Finance"));
     tiles.appendChild(maadiCashTile());
-    tiles.appendChild(zawyaCashTile());
+    if (!zawyaHidden()) tiles.appendChild(zawyaCashTile());
     tiles.appendChild(pettyCashTile());
     tiles.appendChild(tile("🏧", "ATM Deposit", "Weekly cash → bank", () => go("maadi_deposits")));
     tiles.appendChild(tile("🏦", "Bank Ledger", "All transfers", () => go("bank")));
@@ -7273,6 +7282,7 @@ routes.shift_close_list = function (u) {
       .filter(c => u.role === "owner" || u.role === "accountant" || c.by === u.id || (u.branches||[]).includes(c.branch))
       .filter(c => !month || (c.date || "").slice(0, 7) === month)
       .filter(c => branchFilter === "all" || c.branch === branchFilter)
+      .filter(notHiddenBranchRow)
       .sort((a, b) => (b.date || "").localeCompare(a.date || "") || b.at.localeCompare(a.at));
 
     const list = el("div", { class: "list" });
@@ -9747,12 +9757,13 @@ routes.purchase_no_receipt_report = function (u) {
     const byBranch = { maadi: 0, zawya: 0 };
     let grandTotal = 0;
     for (const p of flagged) {
+      if (isHiddenBranch(p.branch)) continue;
       byBranch[p.branch] = (byBranch[p.branch] || 0) + (Number(p.total) || 0);
       grandTotal += Number(p.total) || 0;
     }
     totalsCard.appendChild(el("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "8px" } }, [
       el("div", {}, [ el("div", { class: "muted small" }, "🏠 Maadi"), el("div", { style: { fontSize: "18px", fontWeight: "700" } }, money(byBranch.maadi || 0)) ]),
-      el("div", {}, [ el("div", { class: "muted small" }, "🏢 OX"), el("div", { style: { fontSize: "18px", fontWeight: "700" } }, money(byBranch.zawya || 0)) ]),
+      el("div", {}, [ el("div", { class: "muted small" }, "🏢 OX"), el("div", { style: { fontSize: "18px", fontWeight: "700" } }, money((byBranch.ox || 0) + (zawyaHidden() ? 0 : (byBranch.zawya || 0)))) ]),
       el("div", {}, [ el("div", { class: "muted small" }, T("Total","الإجمالي")), el("div", { style: { fontSize: "18px", fontWeight: "700", color: "var(--warn)" } }, money(grandTotal)) ]),
     ]));
     totalsCard.appendChild(el("div", { class: "muted small", style: { marginTop: "6px" } }, T(`${flagged.length} purchase(s)`, `${flagged.length} مشترى`)));
@@ -10358,7 +10369,7 @@ function addBaristaQuick(onDone) {
         { label: "Head barista", value: "head_barista" },
       ], value: "barista" },
       { key: "pin",  label: "4-digit PIN", type: "text", value: "" },
-      { key: "branches", label: "If head barista — branches (maadi,zawya)", type: "text", value: "maadi,zawya" },
+      { key: "branches", label: "If head barista — branches (maadi,ox)", type: "text", value: "maadi,ox" },
       { key: "joined_date", label: "Start date", type: "date", value: new Date().toISOString().slice(0,10) },
     ],
     onSubmit: async (v) => {
@@ -11136,7 +11147,7 @@ routes.salaries = function (u) {
       title: "Log salary payout",
       fields: [
         { key: "user_id", label: "Recipient", type: "select", options, value: options[0] ? options[0].value : "" },
-        { key: "branch",  label: "Branch (maadi/zawya)", type: "text", value: u.branches[0] || "maadi" },
+        { key: "branch",  label: "Branch (maadi/ox)", type: "text", value: u.branches[0] || "maadi" },
         { key: "amount",  label: "Amount paid (EGP)", type: "number", value: 0 },
         { key: "month",   label: "For month (YYYY-MM)", type: "text", value: monthInput.value },
         { key: "date",    label: "Transfer date", type: "date", value: new Date().toISOString().slice(0,10) },
@@ -11636,7 +11647,7 @@ routes.penalties = function (u) {
     openPrompt({
       title: "Record penalty",
       fields: [
-        { key: "branch",  label: "Branch (maadi/zawya)", type: "text", value: u.branches[0] || "maadi" },
+        { key: "branch",  label: "Branch (maadi/ox)", type: "text", value: u.branches[0] || "maadi" },
         { key: "user_id", label: "Barista", type: "select", options: staffOptions, value: staffOptions[0] ? staffOptions[0].value : "" },
         { key: "reason_code", label: "Reason (auto-fills the duration below)", type: "select", options: reasonOptions, value: "late_10_60", onChange: (val, vals2, setField) => {
             const r = PENALTY_REASONS.find(x => x.value === val);
@@ -11936,7 +11947,7 @@ function pettyCashTile() {
   try {
     const u = currentUser();
     const all = !u || u.role === "owner" || u.role === "accountant";
-    const brs = all ? reportBranches() : ((u.branches || []).filter(b => ALL_BRANCHES.includes(b)));
+    const brs = all ? reportBranches() : ((u.branches || []).filter(b => allBranches().includes(b)));
     if (brs.length) {
       const nm = { maadi: T("Maadi","معادي"), ox: T("OX","OX"), zawya: T("Zawya (archive)","Zawya (أرشيف)") };
       const parts = brs.map(b => `${nm[b]} ${money(pettyCashBalance(b))}`);
@@ -12100,6 +12111,7 @@ function zawyaCashReceivedPrompt(month, expected, onDone) {
 }
 
 routes.zawya_cash = function (u) {
+  if (zawyaHidden()) { setTimeout(() => go("home"), 0); return el("div", {}); }
   const wrap = el("div", {});
   wrap.appendChild(header(T("Zawya cash reconciliation (archive)","مطابقة نقدية Zawya (أرشيف)"),
     T(`Cash from Zawya shift closes each month, minus ${Math.round(ZAWYA_VAT * 100)}% VAT and Zawya's ${Math.round(ZAWYA_VENUE_SHARE * 100)}% share = what Zawya should pay us. Log what they actually pay to see the gap.`,
@@ -12352,7 +12364,7 @@ function monthlyKey(branch, category, month) { return `${branch}|${category}|${m
 // head-barista maintenance route. `redraw` runs after any log / delete /
 // engineer edit. `branches` limits which branch columns render.
 function renderMaintenanceCard(month, redraw, branches) {
-  const _branches = (branches && branches.length) ? branches.filter(b => ALL_BRANCHES.includes(b)) : reportBranches();
+  const _branches = (branches && branches.length) ? branches.filter(b => allBranches().includes(b)) : reportBranches();
   redraw = (typeof redraw === "function") ? redraw : (()=>{});
   function drawMaintenanceCard() {
     const card = el("div", { class:"card", style:{ marginTop:"12px" } });
@@ -12778,11 +12790,11 @@ function exitProratedSalary(uid, month, flat) {
 // branch → charged there; tagged to both (or none) → rotating.
 function normBranchKey(branch) {
   const b = String(branch || "").trim().toLowerCase();
-  return b.includes("maadi") ? "maadi" : b.includes("zawya") ? "zawya" : canonBranch(b) === "ox" ? "ox" : "";
+  return b.includes("maadi") ? "maadi" : b.includes("zawya") ? (zawyaHidden() ? "" : "zawya") : canonBranch(b) === "ox" ? "ox" : "";
 }
 function getStaffSalaryBranch(uid) {
   const cfg = (state.salary_config || {})[uid] || {};
-  if (["maadi", "ox", "zawya", "split"].includes(cfg.salary_branch)) return cfg.salary_branch;
+  if (["maadi", "ox", "zawya", "split"].includes(cfg.salary_branch) && !isHiddenBranch(cfg.salary_branch)) return cfg.salary_branch;
   const usr = (state.users || []).find(x => x.id === uid || x.uid === uid);
   const brs = [...new Set((usr && Array.isArray(usr.branches) ? usr.branches : [])
     .map(b => normBranchKey(b)).filter(Boolean))];
@@ -13017,7 +13029,7 @@ function annualLeaveOverage(uid, month, salary) {
 // so it needs no sync and follows later schedule edits.
 const SCHEDULE_RULES_START = "2026-10-11";
 function _schedBranches(user) {
-  const b = (user.branches || []).map(x => String(x).toLowerCase()).filter(x => ALL_BRANCHES.includes(x));
+  const b = (user.branches || []).map(x => String(x).toLowerCase()).filter(x => allBranches().includes(x));
   return b.length ? b : activeBranches();
 }
 function scheduleDayOffs(uid, month) {
@@ -13173,7 +13185,7 @@ function calcHBIncentive(person, month) {
     breakdown.push({ branch: "maadi", sales, target, met, bonus });
   }
 
-  if (branches.includes("zawya")) {
+  if (branches.includes("zawya") && !zawyaHidden()) {
     const target = cfg.zawya_target || 130000;
     const rawSales = state.sales.filter(s => {
       const b = String(s.branch || "").toLowerCase();
@@ -13705,7 +13717,7 @@ routes.overheads = function (u) {
         const sel = el("select", { style:{ padding:"5px 8px", borderRadius:"6px", border:"1px solid var(--border,#ddd)", background:"var(--surface,#fff)", color:"var(--ink,#222)", fontSize:"12px" } }, [
           el("option", { value:"maadi", selected: cur === "maadi" ? "true" : null }, "🏠 Maadi"),
           el("option", { value:"ox", selected: cur === "ox" ? "true" : null }, "🏢 OX"),
-          ...(cur === "zawya" ? [el("option", { value:"zawya", selected: "true" }, "🏢 Zawya (archive)")] : []),
+          ...(cur === "zawya" && !zawyaHidden() ? [el("option", { value:"zawya", selected: "true" }, "🏢 Zawya (archive)")] : []),
           el("option", { value:"split", selected: cur === "split" ? "true" : null }, "🔄 Rotating"),
         ]);
         sel.addEventListener("change", () => {
@@ -14161,7 +14173,7 @@ routes.overhead_log_new = function (u) {
   const month = new Date().toISOString().slice(0, 7);
   // Branches this user may log against.
   const myBranches = (u.role === "head_barista")
-    ? (u.branches || []).filter(b => ALL_BRANCHES.includes(b))
+    ? (u.branches || []).filter(b => allBranches().includes(b))
     : activeBranches();
 
   wrap.appendChild(el("button", { class: "btn secondary", onClick: addOverheadLine },
@@ -14171,6 +14183,7 @@ routes.overhead_log_new = function (u) {
   const mine = state.overheads
     .filter(o => ((o.month || (o.date || "").slice(0, 7)) === month) && !isRecurringOverheadCat(o.category))
     .filter(o => u.role !== "head_barista" || myBranches.includes(o.branch))
+    .filter(notHiddenBranchRow)
     .slice()
     .sort((a, b) => (b.at || b.date || "").localeCompare(a.at || a.date || ""));
 
@@ -15526,7 +15539,7 @@ routes.discount_report = function (u, params) {
   let branch = (params && params.branch) || "maadi", month = (params && params.month) || new Date().toISOString().slice(0, 7);
   const body = el("div", {});
   const bSel = el("select", { style: { padding: "8px", borderRadius: "8px", border: "1px solid var(--border)" }, onChange: () => { branch = bSel.value; draw(); } },
-    ["maadi", "ox", "zawya"].map(b => { const o = el("option", { value: b }, branchLabel(b)); if (b === branch) o.selected = true; return o; }));
+    shownBranches(["maadi", "ox", "zawya"]).map(b => { const o = el("option", { value: b }, branchLabel(b)); if (b === branch) o.selected = true; return o; }));
   const mInp = el("input", { type: "month", value: month, style: { padding: "8px", borderRadius: "8px", border: "1px solid var(--border)" }, onChange: () => { month = mInp.value; draw(); } });
   wrap.appendChild(el("div", { class: "card", style: { display: "flex", gap: "8px", flexWrap: "wrap" } }, [bSel, mInp]));
   wrap.appendChild(body);
@@ -15581,7 +15594,7 @@ routes.sales_import = function (u) {
   // ---- Import straight from Counterpoint (replaces all three CSV uploads for a branch + month) ----
   {
     const cpBranch = el("select", { style: { padding: "8px", borderRadius: "8px", border: "1px solid var(--border)" } },
-      ["maadi", "ox", "zawya"].map(b => el("option", { value: b }, branchLabel(b))));
+      shownBranches(["maadi", "ox", "zawya"]).map(b => el("option", { value: b }, branchLabel(b))));
     const cpMonth = el("input", { type: "month", value: new Date().toISOString().slice(0, 7), style: { padding: "8px", borderRadius: "8px", border: "1px solid var(--border)" } });
     const out = el("div", { class: "muted small", style: { marginTop: "8px" } });
     let built = null;
@@ -15622,8 +15635,8 @@ routes.sales_import = function (u) {
   }
 
   wrap.appendChild(el("div", { class: "banner-arch" },
-    "Pick a branch, pick a month (used if the CSV has no date column or dates can't be parsed), then upload the CSV. " +
-    "When the branch is ZAWYA, Popcorn, Soft Drinks, Snacks and Merchandise are auto-removed."));
+    "Pick a branch, pick a month (used if the CSV has no date column or dates can't be parsed), then upload the CSV." +
+    (zawyaHidden() ? "" : " When the branch is ZAWYA, Popcorn, Soft Drinks, Snacks and Merchandise are auto-removed.")));
 
   let branchDefault = "maadi";
   const branchPicker = makeBranchPicker(activeBranches(), () => branchDefault, b => { branchDefault = b; });
@@ -16902,6 +16915,7 @@ routes.roster = function (u) {
     }
 
     for (const ev of upcomingItems) {
+      if (isHiddenBranch(ev.branch)) continue;
       const branchLabel = ev.branch === "all" ? "All branches" : ev.branch[0].toUpperCase() + ev.branch.slice(1);
       const emoji = ev.branch === "zawya" ? "🎬" : ev.branch === "maadi" ? "⭐" : "📅";
       const row = el("div", { class: "kv", style: { alignItems: "flex-start", marginBottom: "6px", paddingBottom: "6px", borderBottom: "1px solid var(--border)" } });
@@ -16935,6 +16949,7 @@ routes.roster = function (u) {
         pastToggle.textContent = (open ? "▸" : "▾") + ` ${pastItems.length} past event${pastItems.length > 1 ? "s" : ""}`;
       });
       for (const ev of pastItems) {
+        if (isHiddenBranch(ev.branch)) continue;
         const branchLabel = ev.branch === "all" ? "All branches" : ev.branch[0].toUpperCase() + ev.branch.slice(1);
         const emoji = ev.branch === "zawya" ? "🎬" : ev.branch === "maadi" ? "⭐" : "📅";
         const row = el("div", { class: "kv", style: { alignItems: "flex-start", marginBottom: "4px", opacity: "0.6" } });
@@ -17116,7 +17131,7 @@ routes.roster = function (u) {
       const onLeave = onLeaveIds(dayDateStr);
       const { holidays, inRamadan } = getCalendarContext(dayDateStr);
       const daySpecialDates = (state.special_dates || []).filter(e =>
-        e.date === dayDateStr && (e.branch === "all" || e.branch === "maadi" || e.branch === "zawya" || e.branch === "ox" || e.branch === "events")
+        e.date === dayDateStr && (e.branch === "all" || e.branch === "maadi" || (e.branch === "zawya" && !zawyaHidden()) || e.branch === "ox" || e.branch === "events")
       );
 
       // Choose card tint based on calendar context
@@ -17959,10 +17974,10 @@ routes.users = function (u) {
         return { wrap: lEl, cb };
       };
       const mP = mkCb("Maadi", cur.includes("maadi"));
-      const zP = mkCb("Zawya (archive)", cur.includes("zawya"));
+      const zP = zawyaHidden() ? null : mkCb("Zawya (archive)", cur.includes("zawya"));
       const oP = mkCb("OX", cur.includes("ox"));
-      cbMaadi = mP.cb; cbZawya = zP.cb; cbOx = oP.cb;
-      row.appendChild(mP.wrap); row.appendChild(zP.wrap); row.appendChild(oP.wrap);
+      cbMaadi = mP.cb; cbZawya = zP ? zP.cb : null; cbOx = oP.cb;
+      row.appendChild(mP.wrap); if (zP) row.appendChild(zP.wrap); row.appendChild(oP.wrap);
       bw.appendChild(row); sheet.appendChild(bw);
     }
 
@@ -17996,7 +18011,7 @@ routes.users = function (u) {
         const payload = { targetUid: usr.uid, emergency_number: emerInp.value.trim() || null };
         if (isOwner) {
           payload.role     = roleEl.value;
-          payload.branches = [...(cbMaadi.checked ? ["maadi"] : []), ...(cbZawya.checked ? ["zawya"] : []), ...(cbOx.checked ? ["ox"] : [])];
+          payload.branches = [...(cbMaadi.checked ? ["maadi"] : []), ...(cbZawya && cbZawya.checked ? ["zawya"] : []), ...(cbOx.checked ? ["ox"] : [])];
           payload.active   = activeEl.value === "true";
         }
         await functions.httpsCallable("updateStaffProfile")(payload);
@@ -18475,7 +18490,7 @@ routes.dashboard = function (u, params) {
   const trendCard = el("div", { class: "card", style: { marginTop: "10px" } });
   trendCard.appendChild(el("h2", {}, "Net profit % by month — Maadi, OX & combined"));
   const trendMonths = [...new Set([...salesIndex.keys()].map(k => k.slice(k.indexOf("|")+1)))]
-    .filter(m => salesIndex.has("maadi|"+m) || salesIndex.has("ox|"+m) || salesIndex.has("zawya|"+m))
+    .filter(m => salesIndex.has("maadi|"+m) || salesIndex.has("ox|"+m) || (!zawyaHidden() && salesIndex.has("zawya|"+m)))
     .sort().reverse();
   const combinedNetByMonth = new Map(); // month -> book net profit, reused by the cash reality-check card below
   if (!trendMonths.length) {
@@ -18618,7 +18633,7 @@ routes.dashboard = function (u, params) {
       let yHasMaadi = false, yHasZawya = false, yLoan = 0;
       for (const m of monthsInYear) {
         const maadiPnl = salesIndex.has("maadi|"+m) ? computeMonthPnL("maadi", m) : null;
-        const zawyaPnl = salesIndex.has("ox|"+m) ? computeMonthPnL("ox", m) : salesIndex.has("zawya|"+m) ? computeMonthPnL("zawya", m) : null;
+        const zawyaPnl = salesIndex.has("ox|"+m) ? computeMonthPnL("ox", m) : (!zawyaHidden() && salesIndex.has("zawya|"+m)) ? computeMonthPnL("zawya", m) : null;
         const loan = loanForMonth(m);
         yLoan += loan;
         combinedNetByMonth.set(m, (maadiPnl ? maadiPnl.netProfit : 0) + (zawyaPnl ? zawyaPnl.netProfit : 0) - loan);
@@ -18666,7 +18681,7 @@ routes.dashboard = function (u, params) {
       let aGross = 0, aMR = 0, aMN = 0, aZR = 0, aZN = 0, aLoan = 0;
       for (const m of monthsInYear) {
         const mp = salesIndex.has("maadi|"+m) ? computeMonthPnL("maadi", m) : null;
-        const zp = salesIndex.has("ox|"+m) ? computeMonthPnL("ox", m) : salesIndex.has("zawya|"+m) ? computeMonthPnL("zawya", m) : null;
+        const zp = salesIndex.has("ox|"+m) ? computeMonthPnL("ox", m) : (!zawyaHidden() && salesIndex.has("zawya|"+m)) ? computeMonthPnL("zawya", m) : null;
         const loan = loanForMonthS(m);
         const gross = (mp ? mp.grossRevenue : 0) + (zp ? zp.grossRevenue : 0);
         const mMar = (mp && mp.revenue) ? (mp.netProfit / mp.revenue) * 100 : null;
@@ -18777,6 +18792,7 @@ routes.dashboard = function (u, params) {
   secCash.appendChild(cashCard);
 
   let branch = branchKey((params && params.branch) || (u.branches && u.branches[0]) || "maadi");
+  if (isHiddenBranch(branch)) branch = "maadi";
   // Multi-month range — default to latest available month (or current)
   const _defaultMonth = latestSalesMonth || (new Date()).toISOString().slice(0,7);
   let monthFrom = (params && params.month) || _defaultMonth;
@@ -19705,7 +19721,7 @@ routes.settings = function (u) {
       arRow.appendChild(arName);
       arRow.appendChild(arBtn);
       info.appendChild(arRow);
-      info.appendChild(el("div", { class: "muted small" }, `${roleLabel[s.role] || s.role}${s.branches?.length ? " · " + s.branches.map(branchLabel).join(", ") : ""}${!s.active ? " · inactive" : ""}`));
+      info.appendChild(el("div", { class: "muted small" }, `${roleLabel[s.role] || s.role}${shownBranches(s.branches).length ? " · " + shownBranches(s.branches).map(branchLabel).join(", ") : ""}${!s.active ? " · inactive" : ""}`));
       row.appendChild(info);
 
       if (s.role === "barista" || s.role === "head_barista") {
@@ -19851,7 +19867,7 @@ routes.settings = function (u) {
     const cbMaadi = el("input", { type: "checkbox", id: "cb_maadi_new", checked: "true" });
     const cbZawya = el("input", { type: "checkbox", id: "cb_zawya_new" });
     branchCheckboxes.appendChild(el("label", { style: { display: "flex", alignItems: "center", gap: "4px", margin: "0" } }, [cbMaadi, document.createTextNode(" Maadi")]));
-    branchCheckboxes.appendChild(el("label", { style: { display: "flex", alignItems: "center", gap: "4px", margin: "0" } }, [cbZawya, document.createTextNode(" Zawya (archive)")]));
+    if (!zawyaHidden()) branchCheckboxes.appendChild(el("label", { style: { display: "flex", alignItems: "center", gap: "4px", margin: "0" } }, [cbZawya, document.createTextNode(" Zawya (archive)")]));
     const cbOxNew = el("input", { type: "checkbox", id: "cb_ox_new" });
     branchCheckboxes.appendChild(el("label", { style: { display: "flex", alignItems: "center", gap: "4px", margin: "0" } }, [cbOxNew, document.createTextNode(" OX")]));
     const dateLabel = el("div", { style: { fontSize: "12px", color: "var(--ink-dim)", marginBottom: "2px" } }, "Start date");
@@ -19865,7 +19881,7 @@ routes.settings = function (u) {
       if (allStaff.some(x => x.name.toLowerCase() === name.toLowerCase())) { toast("Name already exists.", "error"); return; }
       const branches = [];
       if (cbMaadi.checked) branches.push("maadi");
-      if (cbZawya.checked) branches.push("zawya");
+      if (cbZawya.checked && !zawyaHidden()) branches.push("zawya");
       if (cbOxNew.checked) branches.push("ox");
       addBtn.disabled = true; addBtn.textContent = "Adding…";
       try {
@@ -24915,14 +24931,12 @@ routes.app_guide = function (u) {
         "Owner/accountant screen for importing sales data exported from the POS (Foodics).",
         "Choose the <strong>branch</strong> and a fallback month (used only if a row's own date can't be read), then upload <strong>File 1</strong> — the main sales export. The app recognizes standard column layouts automatically; if it doesn't, you map the columns yourself.",
         "Two optional files add more detail: <strong>File 2</strong> (order items) supplies real per-item quantities and cost/margin figures; <strong>File 3</strong> (orders) attributes each order to the barista who made it, feeding the Upselling KPI (ticket-size scoring).",
-        "For the archived Zawya branch, Popcorn/Soft Drinks/Snacks/Merchandise rows are automatically excluded from Coffee Beats' own sales figures — since they're sold on behalf of the venue, not Coffee Beats — but their value is tracked separately so the dashboard can still show what % of total venue sales came from Coffee Beats.",
         "Preview the parsed rows before committing, then tap <strong>Import</strong> to add them to the Dashboard for that branch/month. A previous import can be deleted from this screen if it was uploaded by mistake.",
       ],
       ar_steps: [
         "شاشة للمالك والمحاسب لاستيراد بيانات المبيعات المُصدَّرة من نقطة البيع (Foodics).",
         "اختر <strong>الفرع</strong> وشهراً احتياطياً (يُستخدم فقط إذا تعذّر قراءة تاريخ صف معين)، ثم ارفع <strong>الملف 1</strong> — تصدير المبيعات الرئيسي. يتعرف التطبيق على تنسيقات الأعمدة القياسية تلقائياً؛ وإن لم يتعرف عليها، تُحدد الأعمدة يدوياً.",
         "ملفان اختياريان يضيفان تفاصيل أكثر: <strong>الملف 2</strong> (بنود الطلبات) يوفر كميات وتكلفة/هامش ربح فعلية لكل صنف؛ <strong>الملف 3</strong> (الطلبات) ينسب كل طلب للبريستا الذي أنجزه، ويُغذي مؤشر البيع الإضافي (تقييم حجم الفاتورة).",
-        "بالنسبة لـOX، تُستبعد تلقائياً بنود الفشار/المشروبات الغازية/السناكس/المنتجات من أرقام مبيعات Coffee Beats الخاصة — لأنها تُباع نيابة عن المكان وليست من Coffee Beats — لكن قيمتها تُتابع بشكل منفصل حتى تُظهر اللوحة نسبة مبيعات Coffee Beats من إجمالي مبيعات المكان.",
         "عايِن الصفوف قبل الاعتماد، ثم اضغط <strong>استيراد</strong> لإضافتها إلى لوحة التقارير لذلك الفرع/الشهر. يمكن حذف استيراد سابق من هذه الشاشة إذا تم رفعه بالخطأ.",
       ],
     },
@@ -25030,7 +25044,7 @@ routes.app_guide = function (u) {
       en_steps: [
         "Owner/accountant/head barista screen with three tabs: <strong>Maadi</strong>, <strong>OX</strong>, and <strong>Coffee Beats Events</strong>.",
         "Pick a month range and the dashboard totals: Revenue (net sales), Discount given, Purchases, and Waste cost, straight from what's been uploaded/logged for that period.",
-        "<strong>Zawya sales (archived branch)</strong> pass through two extra steps before anything else is calculated: the raw number is divided by 1.14 to remove 14% VAT, then Coffee Beats keeps 90% of what's left (the other 10% goes to the Zawya venue) — both steps are shown on screen.",
+        "<strong>OX sales</strong> pass through two extra steps before anything else is calculated: the raw number is divided by 1.14 to remove 14% VAT, then Coffee Beats keeps 90% of what's left (the other 10% goes to the OX venue) — both steps are shown on screen.",
         "<strong>Profitability</strong> shows gross margin % (from menu cost data), and a <strong>P&L close</strong> section reconciles theoretical inventory usage (opening stock + purchases − closing stock) against what was actually sold, to sanity-check that COGS makes sense.",
         "Overheads + salaries for the period are pulled in automatically to show the full picture down to net profit.",
         "<strong>Top items by net revenue</strong> ranks menu items by how much money they brought in over the period.",
@@ -25726,7 +25740,9 @@ async function loadCpTimeclock(fromDate, force) {
   if (!force && _cpClock.from && _cpClock.from <= fromDate && Date.now() - _cpClock.at < 4 * 60000) return _cpClock;
   const [ls, ts] = await Promise.all([
     db.collection("counterpoint_locations").get(),
-    db.collection("counterpoint_timeclock").where("localDate", ">=", fromDate).get(),
+    // 7 extra days back so a shift never clocked out (still open on `fromDate`) is seen — November test-period
+    // entries are only used for that "still clocked in" check; nothing before CP_ATTENDANCE_START is ever scored.
+    db.collection("counterpoint_timeclock").where("localDate", ">=", localISODate(new Date(new Date(fromDate + "T12:00:00").getTime() - 7 * 86400000))).get(),
   ]);
   const locs = {};
   ls.docs.forEach(d => {
