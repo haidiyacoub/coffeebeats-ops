@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261129-970 -->
+<!-- CB_BUILD:20261130-793 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261129-970";
+  var BUILD = "20261130-793";
   (function() {
     function checkFresh() {
       try {
@@ -6770,6 +6770,10 @@ routes.shift_close_new = function (u) {
   let cpPull = null;   // Counterpoint takings last pulled into the form (kept on the saved record)
   let cpStatus = "";   // message under the Counterpoint button
   let cpBusy = false;
+  // A closed Counterpoint drawer for this branch/date (and none still open)?
+  const regClosed = () => !!(cpPull && cpPull.reg && cpPull.reg.closed > 0 && cpPull.reg.open === 0);
+  // Expected cash TAKINGS: from the drawer close when there is one, else from the day's cash sales.
+  const cashExpectedNow = () => regClosed() ? cpPull.reg.takingsExpected : Math.round(cpPull.cash * 100) / 100;
   // Cash differences of this size or more (EGP) alert the cash-status leader + owner.
   const CASH_VARIANCE_ALERT = 50;
 
@@ -6912,6 +6916,7 @@ routes.shift_close_new = function (u) {
     form.appendChild(el("h2", { style: { marginTop: "14px" } }, T("Payments received","المدفوعات المستلمة")));
     const cpMsg = el("div", { class: "muted small", style: { marginTop: "6px" } },
       cpBusy ? T("Reading Counterpoint…","جارٍ القراءة من Counterpoint…")
+      : cpPull && regClosed() ? T(`Filled from Counterpoint: ${cpPull.sales} sale(s), discounts ${money(cpPull.discount)}, and the drawer close below. Check the figures and the drinks, add the photos, then submit.`, `تمت التعبئة من Counterpoint: ${cpPull.sales} عملية، خصومات ${money(cpPull.discount)}، وإغلاق الدرج أدناه. راجع الأرقام والمشروبات، أضف الصور، ثم أرسل.`)
       : cpPull ? T(`Filled from Counterpoint: ${cpPull.sales} sale(s), discounts ${money(cpPull.discount)}. Card, InstaPay, Talabat and comp drinks are filled in — copy the counted cash from your Counterpoint drawer close.`, `تمت التعبئة من Counterpoint: ${cpPull.sales} عملية، خصومات ${money(cpPull.discount)}. تمت تعبئة البطاقة وإنستاباي وطلبات والمشروبات المجانية — انسخ الكاش المعدود من إغلاق الدرج في Counterpoint.`)
       : cpStatus);
     form.appendChild(el("button", { class: "btn ghost", disabled: cpBusy ? "true" : null, onClick: () => pullCP(false) },
@@ -6928,11 +6933,36 @@ routes.shift_close_new = function (u) {
     if (cashOnly) {
       form.appendChild(el("div", { class: "muted small" }, T("Zawya is a concession inside the cinema — card, InstaPay and Talabat are settled by the venue, so only cash is counted here.","زاوية ركن داخل السينما — البطاقة وإنستاباي وطلبات يسوّيها المكان، لذا يُحتسب النقدي فقط هنا.")));
     }
-    form.appendChild(el("label", {}, cpPull ? T("Cash counted — copy from your Counterpoint drawer close (EGP)","الكاش المعدود — انسخه من إغلاق الدرج في Counterpoint (جنيه)") : T("Cash (EGP)","نقدي (جنيه)")));
+    const R = cpPull && cpPull.reg;
+    if (R && R.open > 0 && R.closed === 0) {
+      form.appendChild(el("div", { class: "banner-arch", style: { background: "#fef3c7", color: "#92400e", marginTop: "8px" } },
+        T("🔓 The cash drawer is still open in Counterpoint. Count and close it there first, then tap ↻ Refresh from Counterpoint.",
+          "🔓 درج الكاش ما زال مفتوحاً في Counterpoint. عُدّه وأغلقه هناك أولاً، ثم اضغط ↻ تحديث من Counterpoint.")));
+    } else if (R && R.closed > 0) {
+      const t = R.closedAt ? new Date(R.closedAt).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Africa/Cairo" }) : "?";
+      const mv = R.movements.filter(m => m.amount);
+      form.appendChild(el("div", { class: "card", style: { marginTop: "8px" } }, [
+        el("div", { style: { fontWeight: "600" } }, T(`🧾 Counterpoint drawer close — ${R.tills.join(", ")}, closed ${t}${R.closedBy.length ? " by " + R.closedBy.join(", ") : ""}`,
+          `🧾 إغلاق الدرج في Counterpoint — ${R.tills.join("، ")}، أُغلق ${t}${R.closedBy.length ? " بواسطة " + R.closedBy.join("، ") : ""}`)),
+        el("div", { class: "muted small" }, T(`Opening float ${money(R.float)} · counted ${money(R.counted)} · expected ${money(R.expected)} · difference ${money(R.difference)}`,
+          `الفكة الافتتاحية ${money(R.float)} · المعدود ${money(R.counted)} · المتوقع ${money(R.expected)} · الفرق ${money(R.difference)}`)),
+        el("div", { class: "muted small" }, T(`Cash sales ${money(R.cashSales)}${R.cashRefunds ? " · cash refunds " + money(R.cashRefunds) : ""}${R.payIns ? " · pay-ins " + money(R.payIns) : ""}${R.payOuts ? " · pay-outs " + money(R.payOuts) : ""}${R.drops ? " · drops " + money(R.drops) : ""}`,
+          `مبيعات كاش ${money(R.cashSales)}${R.cashRefunds ? " · مرتجعات كاش " + money(R.cashRefunds) : ""}${R.payIns ? " · إيداعات " + money(R.payIns) : ""}${R.payOuts ? " · مدفوعات من الدرج " + money(R.payOuts) : ""}${R.drops ? " · سحب " + money(R.drops) : ""}`)),
+        ...mv.map(m => el("div", { class: "muted small" }, `↳ ${m.type || "movement"} ${money(m.amount)}${m.reason ? " — " + m.reason : ""}${m.by ? " · " + m.by : ""}`)),
+        R.payOuts ? el("div", { class: "small", style: { color: "var(--warn, #b45309)" } }, T("Pay-outs from the drawer must also be logged as a purchase or overhead paid from Maadi sales cash.","المدفوعات من الدرج يجب تسجيلها أيضاً كمشتريات أو مصروفات مدفوعة من كاش مبيعات المعادي.")) : null,
+        R.autoClosed ? el("div", { class: "small", style: { color: "#b91c1c", fontWeight: "600" } }, T("⚠ Closed with “Close stale” — nobody physically counted this drawer.","⚠ أُغلق بـ «Close stale» — لم يُعَدّ هذا الدرج فعلياً.")) : null,
+        R.lateCount ? el("div", { class: "small", style: { color: "#b91c1c", fontWeight: "600" } }, T(`⚠ ${R.lateCount} sale(s), ${money(R.lateAmount)}, rung up AFTER the drawer was closed — not in this count: ${R.lateReceipts.join(" · ")}`,
+          `⚠ ${R.lateCount} عملية بقيمة ${money(R.lateAmount)} سُجّلت بعد إغلاق الدرج — غير محسوبة في هذا العدّ: ${R.lateReceipts.join(" · ")}`)) : null,
+        R.notes.length ? el("div", { class: "muted small" }, T("Note: ","ملاحظة: ") + R.notes.join(" · ")) : null,
+      ]));
+    }
+    form.appendChild(el("label", {}, regClosed()
+      ? T("Cash taken today (from the Counterpoint drawer count, float excluded) (EGP)","الكاش المحصّل اليوم (من عدّ الدرج في Counterpoint، بدون الفكة) (جنيه)")
+      : cpPull ? T("Cash counted — copy from your Counterpoint drawer close (EGP)","الكاش المعدود — انسخه من إغلاق الدرج في Counterpoint (جنيه)") : T("Cash (EGP)","نقدي (جنيه)")));
     const varianceEl = el("div", { class: "small", style: { marginTop: "4px", fontWeight: "600" } });
     const paintVariance = () => {
       if (!cpPull) { varianceEl.textContent = ""; return; }
-      const exp = Math.round(cpPull.cash * 100) / 100;
+      const exp = cashExpectedNow();
       if (cash === "") {
         varianceEl.style.color = "var(--muted, #6b7280)";
         varianceEl.textContent = T(`Counterpoint sales say ${money(exp)} cash. Enter the counted amount from your drawer close.`, `مبيعات Counterpoint تقول ${money(exp)} كاش. أدخل المبلغ المعدود من إغلاق الدرج.`);
@@ -7037,6 +7067,7 @@ routes.shift_close_new = function (u) {
       const f = (n) => n ? String(Math.round(n * 100) / 100) : "";
       if (branch !== "zawya") { cc = f(t.cc); instapay = f(t.instapay); talabat_credit = f(t.talabat_credit); talabat_cash = f(t.talabat_cash); }
       cpPull = t; cpStatus = "";
+      if (regClosed() && (cash === "" || !silent)) cash = String(t.reg.takingsCounted);
       // Complimentary drinks are rung up with a named discount: sort them into the three drink logs.
       const baR = [], mgR = [];
       let hospCount = 0; const hospNames = [];
@@ -7067,11 +7098,13 @@ routes.shift_close_new = function (u) {
 
   function submit() {
     if (!date) return toast(T("Pick a date","اختر تاريخاً"), "error");
+    if (cpPull && cpPull.reg && cpPull.reg.open > 0 && cpPull.reg.closed === 0)
+      return toast(T("Close the cash drawer in Counterpoint first, then tap ↻ Refresh from Counterpoint","أغلق درج الكاش في Counterpoint أولاً، ثم اضغط ↻ تحديث من Counterpoint"), "error");
     if (cpPull && cash === "")
       return toast(T("Enter the counted cash from your Counterpoint drawer close — write 0 if there is none","أدخل الكاش المعدود من إغلاق الدرج في Counterpoint — اكتب 0 إن لم يوجد"), "error");
     if (cash === "" && instapay === "" && cc === "" && talabat_credit === "" && talabat_cash === "")
       return toast(T("Enter at least one payment amount","أدخل مبلغ دفع واحد على الأقل"), "error");
-    const cashExpected = cpPull ? Math.round(cpPull.cash * 100) / 100 : null;
+    const cashExpected = cpPull ? cashExpectedNow() : null;
     const cashVariance = cpPull ? Math.round(((Number(cash) || 0) - cashExpected) * 100) / 100 : null;
     if (cashVariance != null && Math.abs(cashVariance) >= CASH_VARIANCE_ALERT && !extraMoneyNotes.trim())
       return toast(T(`Cash is ${cashVariance < 0 ? "short" : "over"} by ${money(Math.abs(cashVariance))} — explain it in "Extra money — notes"`, `النقدي ${cashVariance < 0 ? "ناقص" : "زيادة"} ${money(Math.abs(cashVariance))} — اشرح السبب في «ملاحظات المبلغ الإضافي»`), "error");
@@ -7098,6 +7131,8 @@ routes.shift_close_new = function (u) {
         talabat_cash:    Number(talabat_cash)   || 0,
         extra_money_notes: extraMoneyNotes.trim(),
         ...(cpPull ? { cash_expected: cashExpected, cash_variance: cashVariance } : {}),
+        ...(regClosed() ? { cp_register: (({ tills, closedAt, closedBy, float, counted, expected, difference, cashSales, cashRefunds, payIns, payOuts, drops, movements, autoClosed, lateCount, lateAmount, lateReceipts, notes }) =>
+          ({ tills, closedAt, closedBy, float, counted, expected, difference, cashSales, cashRefunds, payIns, payOuts, drops, movements, autoClosed, lateCount, lateAmount, lateReceipts, notes }))(cpPull.reg) } : {}),
         ...(cpPull ? { cp_pull: { sales: cpPull.sales, cash: cpPull.cash, cc: cpPull.cc, instapay: cpPull.instapay, talabat_credit: cpPull.talabat_credit, talabat_cash: cpPull.talabat_cash, other: cpPull.other, discount: cpPull.discount, discount_sales: cpPull.discountSales, discounts: Object.values(cpPull.discounts).map(g => ({ name: g.name, count: g.count, amount: Math.round(g.amount * 100) / 100, drinks: g.drinks })), at: new Date().toISOString() } } : {}),
         barista_allowance_drinks: baristaAllowanceDrinks.filter(r => r.drink.trim()),
         cinema_free_count: Number(cinemaFreeCount) || 0,
@@ -7119,6 +7154,18 @@ routes.shift_close_new = function (u) {
           role_key: "cash_status", role_user_id: assignment ? (assignment.cash_status || null) : null,
           title: `Cash ${cashVariance < 0 ? "short" : "over"} by ${money(Math.abs(cashVariance))} — ${branchLabel(branch)} ${date}`,
           body: `Counted ${money(Number(cash) || 0)} vs Counterpoint ${money(cashExpected)}. Closed by ${closingBarista || s.by_name}. Note: ${extraMoneyNotes.trim()}`,
+        });
+      }
+      const lateR = regClosed() ? cpPull.reg : null;
+      if (lateR && (lateR.lateCount || lateR.autoClosed) && !isTestMode()) {
+        const month = date.slice(0, 7);
+        const assignment = typeof getLeadershipAssignment === "function" ? getLeadershipAssignment(month) : null;
+        state.leadership_notifications = state.leadership_notifications || [];
+        state.leadership_notifications.push({
+          id: uuid(), at: new Date().toISOString(),
+          role_key: "cash_status", role_user_id: assignment ? (assignment.cash_status || null) : null,
+          title: lateR.lateCount ? `${money(lateR.lateAmount)} rung up after the drawer was closed — ${branchLabel(branch)} ${date}` : `Drawer closed without a count ("Close stale") — ${branchLabel(branch)} ${date}`,
+          body: lateR.lateCount ? `${lateR.lateCount} sale(s) after the Counterpoint drawer close: ${lateR.lateReceipts.join(" · ")}. Closed by ${closingBarista || s.by_name}.` : `Counterpoint set counted = expected with no physical count. Closed by ${closingBarista || s.by_name}.`,
         });
       }
       saveState();
@@ -7231,6 +7278,9 @@ routes.shift_close_list = function (u) {
           diff ? T(`🔗 Counterpoint: ${p.sales} sale(s), ${money(cpTotal)}${dsc} — entered total differs by ${money(diff)}`, `🔗 Counterpoint: ${p.sales} عملية، ${money(cpTotal)}${dsc} — الإجمالي المُدخل يختلف بمقدار ${money(diff)}`)
                : T(`🔗 Counterpoint: ${p.sales} sale(s), ${money(cpTotal)}${dsc} — matches`, `🔗 Counterpoint: ${p.sales} عملية، ${money(cpTotal)}${dsc} — مطابق`));
       })(),
+      c.cp_register ? el("div", { class: "muted small" }, (() => { const r = c.cp_register;
+        return T(`🧾 Drawer ${(r.tills || []).join(", ")}: float ${money(r.float)} · counted ${money(r.counted)} · expected ${money(r.expected)}${r.payOuts ? " · pay-outs " + money(r.payOuts) : ""}${r.autoClosed ? " · ⚠ Close stale (no count)" : ""}${r.lateCount ? ` · ⚠ ${money(r.lateAmount)} after close` : ""}`,
+                 `🧾 الدرج ${(r.tills || []).join("، ")}: الفكة ${money(r.float)} · المعدود ${money(r.counted)} · المتوقع ${money(r.expected)}${r.payOuts ? " · مدفوعات " + money(r.payOuts) : ""}${r.autoClosed ? " · ⚠ بدون عدّ" : ""}${r.lateCount ? ` · ⚠ ${money(r.lateAmount)} بعد الإغلاق` : ""}`); })()) : null,
       c.cash_variance != null ? el("div", { class: "small", style: { fontWeight: "600", color: !c.cash_variance ? "var(--ok, #15803d)" : Math.abs(c.cash_variance) >= 50 ? "#b91c1c" : "var(--warn, #b45309)" } },
         !c.cash_variance
           ? T(`💵 Drawer count matches Counterpoint (${money(c.cash_expected)})`, `💵 عدّ الدرج مطابق لـ Counterpoint (${money(c.cash_expected)})`)
@@ -15179,7 +15229,7 @@ async function cpShiftTotals(branch, date) {
     .where("createdAt", ">=", new Date(d0 - 86400000).toISOString())
     .where("createdAt", "<", new Date(d0 + 2 * 86400000).toISOString()).get();
   const num = (x) => Number(x) || 0, r2 = (x) => Math.round(x * 100) / 100;
-  const t = { cash: 0, cc: 0, instapay: 0, talabat_credit: 0, talabat_cash: 0, other: 0, otherNames: {}, discounts: {}, sales: 0, discount: 0, discountSales: 0, refunded: 0 };
+  const t = { cash: 0, cc: 0, instapay: 0, talabat_credit: 0, talabat_cash: 0, other: 0, otherNames: {}, discounts: {}, sales: 0, discount: 0, discountSales: 0, refunded: 0, _list: [] };
   for (const doc of snap.docs) {
     const s = doc.data();
     if (s.kind === "refund.created") continue;   // the original sale already carries its refunded amount
@@ -15188,6 +15238,7 @@ async function cpShiftTotals(branch, date) {
     const total = num(s.total), refunded = num(s.refundedTotal);
     const keep = s.refunded === true ? 0 : (total > 0 && refunded > 0 ? Math.max(0, 1 - refunded / total) : 1);
     t.sales++; t.refunded += refunded;
+    t._list.push({ at: s.createdAt, amount: total * keep, tender: String(s.tender || ((s.tenders || [])[0] || {}).tender || ""), receipt: s.receiptNumber || "" });
     if (num(s.discount) > 0 || s.discountName) {
       if (num(s.discount) > 0) { t.discount += num(s.discount) * keep; t.discountSales++; }
       if (keep > 0) {
@@ -15210,6 +15261,39 @@ async function cpShiftTotals(branch, date) {
     }
   }
   for (const k of ["cash", "cc", "instapay", "talabat_credit", "talabat_cash", "other", "discount", "refunded"]) t[k] = r2(t[k]);
+  // Drawer close(s) from Counterpoint register sessions (synced by the worker; needs registers:read).
+  // Counterpoint's expected cash = opening float + cash sales − cash refunds + pay-ins − pay-outs − drops,
+  // so ops works in cash TAKINGS: cash sales − refunds (expected) and that + the drawer difference (counted).
+  t.reg = null;
+  try {
+    const rs = await db.collection("counterpoint_registers").where("localDate", "==", date).get();
+    const sess = rs.docs.map(d => d.data()).filter(x => String(x.locationId) === String(locId));
+    if (sess.length) {
+      const closed = sess.filter(x => x.status === "closed" || x.closedAt);
+      const R = { sessions: sess.length, closed: closed.length, open: sess.length - closed.length, float: 0, counted: 0, expected: 0, difference: 0,
+        cashSales: 0, cashRefunds: 0, payIns: 0, payOuts: 0, drops: 0, autoClosed: closed.some(x => x.autoClosed),
+        closedAt: null, closedBy: [], tills: [], movements: [], notes: [] };
+      for (const x of closed) {
+        const c = x.cash || {};
+        R.float += num(x.openingFloat); R.counted += num(c.counted); R.expected += num(c.expected); R.difference += num(c.difference);
+        R.cashSales += num(c.cashSales); R.cashRefunds += num(c.cashRefunds); R.payIns += num(c.payIns); R.payOuts += num(c.payOuts); R.drops += num(c.drops);
+        if (!R.closedAt || x.closedAt > R.closedAt) R.closedAt = x.closedAt;
+        if (x.closedBy && x.closedBy.name && !R.closedBy.includes(x.closedBy.name)) R.closedBy.push(x.closedBy.name);
+        R.tills.push(x.tillName || ("Till " + (x.tillNumber || "?")));
+        (x.movements || []).forEach(m => R.movements.push({ type: String(m.type || m.kind || ""), amount: r2(num(m.amount)), reason: String(m.reason || m.note || ""), at: m.at || m.createdAt || "", by: (m.staff && m.staff.name) || m.staffName || "" }));
+        if (x.closingNote) R.notes.push(String(x.closingNote));
+      }
+      R.takingsExpected = R.cashSales - R.cashRefunds;
+      R.takingsCounted = R.takingsExpected + R.difference;
+      for (const k of ["float","counted","expected","difference","cashSales","cashRefunds","payIns","payOuts","drops","takingsExpected","takingsCounted"]) R[k] = r2(R[k]);
+      // Sales rung up after the last drawer close that day are in no drawer count.
+      const late = R.open === 0 && R.closedAt ? t._list.filter(x => x.at > R.closedAt) : [];
+      R.lateCount = late.length; R.lateAmount = r2(late.reduce((a, x) => a + x.amount, 0));
+      R.lateReceipts = late.map(x => `${x.receipt} ${x.tender} ${money(x.amount)}`);
+      t.reg = R;
+    }
+  } catch (e) { console.warn("Counterpoint register sessions:", e); }
+  delete t._list;
   return t;
 }
 // Auto-pull Counterpoint sales for the dashboard (current month; previous month during the first 3 days).
@@ -22773,7 +22857,7 @@ routes.handbook = function (u) {
       content: [
         { type: "para", text: "The shift close is completed in the Operations App at the end of every shift by the barista closing the branch. It is the end-of-shift money and handover report — never leave without submitting it." },
         { type: "subheader", text: "What you enter" },
-        { type: "bullets", items: ["<strong>Date</strong> and <strong>closing barista</strong> (your name).", "<strong>Counterpoint fills it in.</strong> When the form opens it reads the day's Counterpoint sales and fills in InstaPay, card/visa, Talabat (credit), Talabat (cash) and the complimentary drinks rung up with a discount. Check them; tap ↻ Refresh from Counterpoint after the last sale.", "<strong>Copy your counted cash from Counterpoint.</strong> You count the drawer and close it in Counterpoint as usual; then type that counted figure here — cash is never filled in for you. The form shows what Counterpoint expects and whether you are short or over. A difference of 50 LE or more must be explained in Extra money notes and is sent to the owner and the cash-status leader.", "<strong>Barista allowance drinks</strong> — any staff drinks taken during the shift, one row per drink (who + what).", "<strong>Hospitality / cinema free drinks</strong> — count and a short note.", "<strong>Management drinks</strong> — comps given to Haïdi, Luke or Youssef.", "<strong>Extra money notes</strong> — explain any surplus or shortfall vs Counterpoint (required for 50 LE or more).", "<strong>Notes</strong> — waste, breakages, handover info, anything unusual."] },
+        { type: "bullets", items: ["<strong>Date</strong> and <strong>closing barista</strong> (your name).", "<strong>Counterpoint fills it in.</strong> When the form opens it reads the day's Counterpoint sales and fills in InstaPay, card/visa, Talabat (credit), Talabat (cash) and the complimentary drinks rung up with a discount. Check them; tap ↻ Refresh from Counterpoint after the last sale.", "<strong>Close the drawer in Counterpoint first.</strong> Count the cash and close the drawer in Counterpoint as usual, after the last sale. The ops form then reads that close and fills in the cash taken (the opening float is left out) and shows the float, counted, expected, any pay-ins / pay-outs and any sale rung up after the close. If the drawer is still open, the form asks you to close it first. Pay-outs from the drawer must also be logged as a purchase or overhead paid from Maadi sales cash. The form shows what Counterpoint expects and whether you are short or over. A difference of 50 LE or more must be explained in Extra money notes and is sent to the owner and the cash-status leader.", "<strong>Barista allowance drinks</strong> — any staff drinks taken during the shift, one row per drink (who + what).", "<strong>Hospitality / cinema free drinks</strong> — count and a short note.", "<strong>Management drinks</strong> — comps given to Haïdi, Luke or Youssef.", "<strong>Extra money notes</strong> — explain any surplus or shortfall vs Counterpoint (required for 50 LE or more).", "<strong>Notes</strong> — waste, breakages, handover info, anything unusual."] },
         { type: "subheader", text: "Mandatory Photo Rule" },
         { type: "para", text: "If one or more drinks are added anywhere in the shift close (allowance, hospitality or management), at least one photo must be attached before you can submit. Multiple photos are allowed and encouraged." },
         { type: "subheader", text: "Submitting" },
@@ -22782,7 +22866,7 @@ routes.handbook = function (u) {
       ar_content: [
         { type: "para", text: "يُكمِل البريستا المُغلِق للفرع شاشة إغلاق الشيفت في تطبيق العمليات في نهاية كل شيفت. هي تقرير نهاية الشيفت للأموال والتسليم — لا تغادر أبداً دون تقديمها." },
         { type: "subheader", text: "ما الذي تُدخله" },
-        { type: "bullets", items: ["<strong>التاريخ</strong> و<strong>البريستا المُغلِق</strong> (اسمك).", "<strong>Counterpoint يملؤه.</strong> عند فتح النموذج يقرأ مبيعات اليوم من Counterpoint ويملأ إنستاباي والبطاقة/الفيزا وطلبات (آجل) وطلبات (كاش) والمشروبات المجانية المسجلة بخصم. راجعها، واضغط ↻ تحديث من Counterpoint بعد آخر عملية بيع.", "<strong>انسخ الكاش المعدود من Counterpoint.</strong> عُدّ الدرج وأغلقه في Counterpoint كالمعتاد، ثم اكتب نفس المبلغ المعدود هنا — الكاش لا يُملأ تلقائياً أبداً. يعرض النموذج ما يتوقعه Counterpoint وهل يوجد نقص أو زيادة. أي فرق 50 جنيه أو أكثر يجب شرحه في ملاحظات الأموال الإضافية ويُرسَل للمالك ولمسؤول حالة الكاش.", "<strong>مشروبات بدل البريستا</strong> — أي مشروبات موظفين أُخذت خلال الشيفت، صف لكل مشروب (من + ماذا).", "<strong>مشروبات الضيافة / السينما المجانية</strong> — العدد وملاحظة قصيرة.", "<strong>مشروبات الإدارة</strong> — المجانيات المقدَّمة لهايدي أو لوك أو يوسف.", "<strong>ملاحظات أموال إضافية</strong> — اشرح أي زيادة أو نقص عن Counterpoint (إلزامي لـ 50 جنيه أو أكثر).", "<strong>ملاحظات</strong> — الهدر، الكسر، معلومات التسليم، أي شيء غير عادي."] },
+        { type: "bullets", items: ["<strong>التاريخ</strong> و<strong>البريستا المُغلِق</strong> (اسمك).", "<strong>Counterpoint يملؤه.</strong> عند فتح النموذج يقرأ مبيعات اليوم من Counterpoint ويملأ إنستاباي والبطاقة/الفيزا وطلبات (آجل) وطلبات (كاش) والمشروبات المجانية المسجلة بخصم. راجعها، واضغط ↻ تحديث من Counterpoint بعد آخر عملية بيع.", "<strong>أغلق الدرج في Counterpoint أولاً.</strong> عُدّ الكاش وأغلق الدرج في Counterpoint كالمعتاد بعد آخر عملية بيع. يقرأ نموذج العمليات هذا الإغلاق ويملأ الكاش المحصّل (بدون الفكة الافتتاحية) ويعرض الفكة والمعدود والمتوقع وأي إيداعات / مدفوعات وأي عملية بيع بعد الإغلاق. إذا كان الدرج ما زال مفتوحاً يطلب منك النموذج إغلاقه أولاً. المدفوعات من الدرج يجب تسجيلها أيضاً كمشتريات أو مصروفات مدفوعة من كاش مبيعات المعادي. يعرض النموذج ما يتوقعه Counterpoint وهل يوجد نقص أو زيادة. أي فرق 50 جنيه أو أكثر يجب شرحه في ملاحظات الأموال الإضافية ويُرسَل للمالك ولمسؤول حالة الكاش.", "<strong>مشروبات بدل البريستا</strong> — أي مشروبات موظفين أُخذت خلال الشيفت، صف لكل مشروب (من + ماذا).", "<strong>مشروبات الضيافة / السينما المجانية</strong> — العدد وملاحظة قصيرة.", "<strong>مشروبات الإدارة</strong> — المجانيات المقدَّمة لهايدي أو لوك أو يوسف.", "<strong>ملاحظات أموال إضافية</strong> — اشرح أي زيادة أو نقص عن Counterpoint (إلزامي لـ 50 جنيه أو أكثر).", "<strong>ملاحظات</strong> — الهدر، الكسر، معلومات التسليم، أي شيء غير عادي."] },
         { type: "subheader", text: "قاعدة الصورة الإلزامية" },
         { type: "para", text: "إذا أُضيف مشروب واحد أو أكثر في أي مكان بإغلاق الشيفت (بدل، ضيافة أو إدارة)، يجب إرفاق صورة واحدة على الأقل قبل التقديم. يُسمح بأكثر من صورة ويُشجَّع عليه." },
         { type: "subheader", text: "التقديم" },
@@ -24184,7 +24268,7 @@ routes.app_guide = function (u) {
         "At the end of your shift, tap <strong>Shift Close</strong>. The barista closing the branch fills it in.",
         "Select your <strong>branch</strong> and your name as <strong>closing barista</strong>.",
         "<strong>Payments received</strong> fill in from Counterpoint as soon as the form opens — InstaPay, card, Talabat (credit) and Talabat (cash). Check them; tap <strong>↻ Refresh from Counterpoint</strong> if a sale came in after you opened it.",
-        "<strong>Cash:</strong> close the drawer in Counterpoint as usual, then type the <strong>counted cash</strong> from it here. The line under it shows what Counterpoint expects and whether you are <strong>short</strong> or <strong>over</strong>.",
+        "<strong>Cash:</strong> count and close the drawer in Counterpoint <strong>after the last sale</strong>. The form reads that close and fills in the cash taken (float left out), with a card showing float, counted, expected and any sale rung up after the close. The line under it shows what Counterpoint expects and whether you are <strong>short</strong> or <strong>over</strong>.",
         "<strong>Extra money notes</strong> — explain any surplus or shortfall. Required when the cash is 50 LE or more off; that difference is also sent to the owner and the cash-status leader.",
         "<strong>Complimentary drinks</strong> — ring them up on Counterpoint with the right discount and they fill in here. Add any missing ones by hand (who + what).",
         "<strong>Hospitality / cinema free drinks</strong> — count + note.",
@@ -24197,7 +24281,7 @@ routes.app_guide = function (u) {
         "في نهاية شيفتك، اضغط على <strong>إغلاق الشيفت</strong>. يملؤه البريستا المُغلِق للفرع.",
         "اختر <strong>الفرع</strong> واسمك كـ <strong>بريستا مُغلِق</strong>.",
         "<strong>المدفوعات المستلمة</strong> تُملأ من Counterpoint بمجرد فتح النموذج — إنستاباي، البطاقة، طلبات (آجل) وطلبات (كاش). راجعها، واضغط <strong>↻ تحديث من Counterpoint</strong> إذا جاءت عملية بيع بعد الفتح.",
-        "<strong>الكاش:</strong> أغلق الدرج في Counterpoint كالمعتاد، ثم اكتب <strong>الكاش المعدود</strong> منه هنا. السطر تحته يعرض ما يتوقعه Counterpoint وهل يوجد <strong>نقص</strong> أو <strong>زيادة</strong>.",
+        "<strong>الكاش:</strong> عُدّ الدرج وأغلقه في Counterpoint <strong>بعد آخر عملية بيع</strong>. يقرأ النموذج هذا الإغلاق ويملأ الكاش المحصّل (بدون الفكة)، مع بطاقة تعرض الفكة والمعدود والمتوقع وأي عملية بعد الإغلاق. السطر تحته يعرض ما يتوقعه Counterpoint وهل يوجد <strong>نقص</strong> أو <strong>زيادة</strong>.",
         "<strong>ملاحظات أموال إضافية</strong> — اشرح أي زيادة أو نقص. إلزامي إذا كان فرق الكاش 50 جنيه أو أكثر؛ ويُرسَل هذا الفرق أيضاً للمالك ولمسؤول حالة الكاش.",
         "<strong>المشروبات المجانية</strong> — سجّلها على Counterpoint بالخصم الصحيح فتظهر هنا تلقائياً. أضف أي مشروب ناقص يدوياً (من + ماذا).",
         "<strong>مشروبات الضيافة / السينما المجانية</strong> — العدد + ملاحظة.",

@@ -54,6 +54,7 @@ service cloud.firestore {
     match /counterpoint_products/{id}  { allow read: if isStaff(); allow write: if false; }
     match /counterpoint_stock/{id}     { allow read: if isStaff(); allow write: if false; }
     match /counterpoint_locations/{id} { allow read: if isStaff(); allow write: if false; }
+    match /counterpoint_registers/{id} { allow read: if isStaff(); allow write: if false; }
     match /counterpoint_log/{id}       { allow read: if isOwner(); allow write: if false; }
 
     // Deny everything else
