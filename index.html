@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-058 -->
+<!-- CB_BUILD:20261130-064 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-058";
+  var BUILD = "20261130-064";
   (function() {
     function checkFresh() {
       try {
@@ -23203,7 +23203,7 @@ routes.handbook = function (u) {
         { type: "para", text: "The KPI Scorecard is a monthly performance summary for every barista and head barista. Ten categories are each scored 0–100, then combined by weight into one total score out of 100. Almost everything is calculated automatically from what is recorded in the app during the month." },
         { type: "subheader", text: "The Ten KPI Categories" },
         { type: "bullets", items: [
-          "<strong>Punctuality (5%)</strong> — from your Counterpoint clock-in time vs the branch opening time.",
+          "<strong>Punctuality (5%)</strong> — from your first Counterpoint clock-in of the day vs your first shift's opening time (last 30 days, from 1 Dec 2026): early +5/+10, late −20/−50, no clock-in −100, covering a colleague +50.",
           "<strong>Waste Control (15%)</strong> — from the monthly waste log (a missing morning-shift entry costs points).",
           "<strong>Cleanliness (10%)</strong> — from the cleaning logs submitted that month.",
           "<strong>Coffee Craft (15%)</strong> — from customer reviews on the Coffee Beats website.",
@@ -23225,7 +23225,7 @@ routes.handbook = function (u) {
         { type: "para", text: "بطاقة مؤشرات الأداء هي ملخص أداء شهري لكل بريستا ورئيس بريستا. عشرة محاور، كل منها يُقيَّم من 0 إلى 100، ثم تُجمَع بالوزن في درجة إجمالية واحدة من 100. كل شيء تقريباً يُحسب تلقائياً مما يُسجَّل في التطبيق خلال الشهر." },
         { type: "subheader", text: "محاور مؤشر الأداء العشرة" },
         { type: "bullets", items: [
-          "<strong>الانضباط (5%)</strong> — من وقت تسجيل حضورك على Counterpoint مقارنةً بموعد فتح الفرع.",
+          "<strong>الانضباط (5%)</strong> — من أول تسجيل حضور لك على Counterpoint في اليوم مقارنةً بموعد فتح أول شيفت لك (آخر 30 يوماً، من 1 ديسمبر 2026): مبكر +5/+10، متأخر −20/−50، بدون تسجيل −100، تغطية زميل +50.",
           "<strong>ضبط الهدر (15%)</strong> — من سجل الهدر الشهري (غياب إدخال شيفت صباحي يخصم نقاطاً).",
           "<strong>النظافة (10%)</strong> — من سجلات النظافة المُقدَّمة ذلك الشهر.",
           "<strong>حرفة القهوة (15%)</strong> — من آراء الزبائن على موقع كوفي بيتس.",
@@ -23326,7 +23326,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "6. Schedule and leadership duties" },
         { type: "bullets", items: ["Head barista: weekly schedule not submitted for a branch they run, for a completed week: ½ day.", "Budget & Inventory Manager: inventory not updated at month end: ½ day.", "Rostering rule: a barista cannot be put on the same day and shift at two branches."] },
         { type: "subheader", text: "7. KPI effects (separate from pay)" },
-        { type: "para", text: "Besides the salary deduction, the Punctuality KPI moves with every shift (early +5/+10, late −20/−50, no stamp −100, covering a shift +50), and a day with no waste entry costs Waste Control points. See Sections 9 and 12." },
+        { type: "para", text: "Besides the salary deduction, the Punctuality KPI moves with every working day, scored from your first Counterpoint clock-in of the day (15–30 min early +5, 30+ min early +10, 11–120 min late −20, later −50, no clock-in −100, covering a colleague's shift +50; a day you were still clocked in from the day before is not scored), and a day with no waste entry costs Waste Control points. See Sections 9 and 12." },
         { type: "subheader", text: "If you think a penalty is wrong" },
         { type: "para", text: "Raise it with the head barista or owner within seven days of month-end. Stamps and penalties can be corrected by the owner, and automatic deductions are recalculated or withdrawn when the underlying stamp or log is corrected." },
       ],
@@ -23350,7 +23350,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "6. مهام الجدول والقيادة" },
         { type: "bullets", items: ["رئيس البريستا: عدم تقديم الجدول الأسبوعي لفرع يديره عن أسبوع منتهٍ: نصف يوم.", "مدير الميزانية والمخزون: عدم تحديث المخزون في نهاية الشهر: نصف يوم.", "دور حالة النقد: عدم تسجيل إيداع المعادي الأسبوعي: ربع يوم.", "قاعدة الجدول: لا يمكن وضع باريستا في نفس اليوم والشيفت في فرعين."] },
         { type: "subheader", text: "7. تأثيرات مؤشرات الأداء (منفصلة عن الراتب)" },
-        { type: "para", text: "إلى جانب خصم الراتب، يتحرك مؤشر الانضباط مع كل شيفت (مبكر +5/+10، متأخر −20/−50، بدون بصمة −100، تغطية شيفت +50)، ويكلّف اليوم بدون إدخال هدر نقاطاً من مؤشر ضبط الهدر. راجع القسمين 9 و12." },
+        { type: "para", text: "إلى جانب خصم الراتب، يتحرك مؤشر الانضباط مع كل يوم عمل، ويُحسب من أول تسجيل حضور لك على Counterpoint في اليوم (مبكر 15–30 دقيقة +5، أكثر من 30 دقيقة +10، متأخر 11–120 دقيقة −20، أكثر −50، بدون تسجيل حضور −100، تغطية شيفت زميل +50؛ اليوم الذي بقيت فيه مسجّلاً من اليوم السابق لا يُحتسب)، ويكلّف اليوم بدون إدخال هدر نقاطاً من مؤشر ضبط الهدر. راجع القسمين 9 و12." },
         { type: "subheader", text: "إذا كنت ترى أن الخصم خاطئ" },
         { type: "para", text: "ارفعه إلى رئيس البريستا أو المالك خلال سبعة أيام من نهاية الشهر. يمكن للمالك تصحيح البصمات والخصومات، وتُعاد حسبة الخصومات التلقائية أو تُسحب عند تصحيح البصمة أو السجل الأصلي." },
       ]
@@ -25563,8 +25563,10 @@ function kpiPunctualityScore(userId, cutoff) {
   });
 
   let delta    = 0;
-  let shiftsFound = 0;
+  let shiftsFound = 0, cpCovers = 0;
   const cutoffDate = new Date(cutoff);
+  const _cpFrom = localISODate(cutoffDate) > CP_ATTENDANCE_START ? localISODate(cutoffDate) : CP_ATTENDANCE_START;
+  const _cpReady = todayStr > CP_ATTENDANCE_START && cpClockReadyFrom(_cpFrom);
 
   for (let d = new Date(cutoffDate); ; d.setDate(d.getDate() + 1)) {
     const dateStr = localISODate(d);
@@ -25572,6 +25574,26 @@ function kpiPunctualityScore(userId, cutoff) {
     const dayIndex = d.getDay();
     const dayKey   = ROSTER_DAYS[dayIndex];
     const weekOf   = sundayOf(dateStr);
+    // From 1 Dec 2026: scored from the Counterpoint time clock (first clock-in vs first rostered shift).
+    // "Still clocked in", no feed yet, leave, closed and cover days neither add nor deduct.
+    if (dateStr >= CP_ATTENDANCE_START) {
+      if (!_cpReady) continue;
+      for (const r of cpAttendanceDayCached(dateStr)) {
+        if (r.coveredBy === userId) { delta += 50; cpCovers++; }
+        if (r.uid !== userId) continue;
+        if (r.status === "noshow") { shiftsFound++; delta -= 100; }
+        else if (r.status === "ontime" || r.status === "late") {
+          shiftsFound++;
+          const diff = r.minsLate;
+          if      (diff <= -30) delta += 10;
+          else if (diff <= -15) delta +=  5;
+          else if (diff <=  10) delta +=  0;
+          else if (diff <= 120) delta -= 20;
+          else                  delta -= 50;
+        }
+      }
+      continue;
+    }
     const entries  = (state.rosters||[]).filter(r =>
       r.week_of === weekOf && r.day === dayKey &&
       (r.shift === "morning" || r.shift === "night") && r.user_id === userId &&
@@ -25602,7 +25624,7 @@ function kpiPunctualityScore(userId, cutoff) {
   delta += subCovers.length * 50;
 
   // Fallback when no roster data: score only from submitted stamps, no missing-stamp penalty
-  if (shiftsFound === 0) {
+  if (shiftsFound === 0 && cpCovers === 0) {
     const stamps = (state.signin_stamps||[]).filter(s => notTest(s) && s.by === userId && new Date(s.at).getTime() >= cutoff);
     if (!stamps.length) return null;
     stamps.forEach(s => {
@@ -25838,6 +25860,7 @@ function cpAttendanceForDay(ds, data) {
     const first = pool[r.branch].values().next().value;
     pool[r.branch].delete(first);
     r.status = "cover";
+    r.coveredBy = first;
   });
   return rows;
 }
@@ -25846,6 +25869,25 @@ function cpUnmatchedStaff(data) {
   const out = {};
   data.entries.forEach(e => { if (!cpStaffUid(e)) { const k = _cpStaffKey(e); out[k] = out[k] || { key: k, name: e.staffName || e.employeeCode || "?", code: e.employeeCode || "", n: 0 }; out[k].n++; } });
   return Object.values(out);
+}
+// KPI punctuality reads Counterpoint clock-ins synchronously from this cache. If the needed days aren't loaded
+// yet, a load starts in the background and the page re-renders once when it lands (never more than once per
+// load; a failed load waits 5 min before retrying). Days are memoised per load + roster/leave/link changes.
+let _cpKpiLoad = { busy: false, failedAt: 0 }, _cpDayMemo = { sig: "", days: {} };
+function cpClockReadyFrom(fromDate) {
+  if (_cpClock.at && _cpClock.from && _cpClock.from <= fromDate && Date.now() - _cpClock.at < 15 * 60000) return true;
+  if (!_cpKpiLoad.busy && Date.now() - _cpKpiLoad.failedAt > 5 * 60000 && typeof db !== "undefined" && state._auth) {
+    _cpKpiLoad.busy = true;
+    loadCpTimeclock(fromDate, true)
+      .then(() => { _cpKpiLoad.busy = false; if (typeof render === "function") render(); })
+      .catch(() => { _cpKpiLoad.busy = false; _cpKpiLoad.failedAt = Date.now(); });
+  }
+  return false;
+}
+function cpAttendanceDayCached(ds) {
+  const sig = [_cpClock.at, (state.rosters || []).length, (state.leaves || []).length, Object.keys(state.cp_staff_links || {}).length, (state.branch_closures || []).length].join("|");
+  if (_cpDayMemo.sig !== sig) _cpDayMemo = { sig, days: {} };
+  return _cpDayMemo.days[ds] || (_cpDayMemo.days[ds] = cpAttendanceForDay(ds, _cpClock));
 }
 let _cpAttRunning = false;
 async function autoApplyCpAttendance(force) {
@@ -27791,7 +27833,7 @@ routes.my_jd = function(u) {
         icon:"⏱️",
         en:"Punctuality, Attendance & Operations Discipline",ar:"الانضباط والحضور وانضباط العمليات",
         items_en:[
-          "Arrive 15 min before shift start for machine warm-up and team briefing — non-negotiable · KPI: Late Arrivals ≤ 1/month (Punctuality Score auto from stamp)",
+          "Arrive 15 min before shift start for machine warm-up and team briefing — non-negotiable · KPI: Late Arrivals ≤ 1/month (Punctuality Score auto from the Counterpoint time clock)",
           "Grace period: ≤10 min late = no penalty. 10–60 min = ½ day. 60–120 min = 1 day. >120 min = 2 days. Photo with no readable time or no stamp = no show = 3 days. 2nd+ late same month: penalty doubles.",
           "Covering a colleague's unassigned shift earns +50 punctuality KPI bonus — encourage this culture in your team",
           "Attendance ≥ 95% of scheduled shifts — arrange cover proactively, never last-minute · KPI: Attendance ≥ 95%",
@@ -27801,7 +27843,7 @@ routes.my_jd = function(u) {
           "Temperature and equipment checks: espresso machine at temperature within 20 min of opening (measured) · KPI: Equipment Readiness 100%",
         ],
         items_ar:[
-          "الوصول قبل ١٥ دقيقة من بداية الشيفت لتسخين الماكينة وإيجاز الفريق — غير قابل للتفاوض · الهدف: تأخيرات ≤ ١/شهر (نقاط الانضباط تلقائية من البصمة)",
+          "الوصول قبل ١٥ دقيقة من بداية الشيفت لتسخين الماكينة وإيجاز الفريق — غير قابل للتفاوض · الهدف: تأخيرات ≤ ١/شهر (نقاط الانضباط تلقائية من ساعة حضور Counterpoint)",
           "فترة سماح: ≤١٠ دقائق لا خصم. ١٠–٦٠ دقيقة = خصم نصف يوم. ٦٠–١٢٠ دقيقة = يوم. أكثر من ١٢٠ دقيقة = يومان. غياب = ٣ أيام. التأخر مرتين أو أكثر في الشهر: يُضاعَف الخصم.",
           "تغطية شيفت زميل غير مُخصَّص لك تمنحك +٥٠ نقطة في مؤشر الانضباط — شجّع هذه الثقافة في فريقك",
           "الحضور ≥ ٩٥٪ من الشيفتات المجدولة — ترتيب البديل مسبقاً، لا لحظة أخيرة أبداً · الهدف: ≥ ٩٥٪",
