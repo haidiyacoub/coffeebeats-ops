@@ -3,8 +3,9 @@
 //   POST /push     ops site (Firebase ID token, owner/manager) -> Counterpoint
 //   POST /sync     owner-triggered full pull (same job as the 5-minute cron)
 //   register.opened / register.closed webhooks + 5-minute poll -> counterpoint_registers
+//   shift.clocked_in / clocked_out / recorded webhooks + 5-minute poll -> counterpoint_timeclock
 // Firestore collections written: counterpoint_sales, counterpoint_products,
-// counterpoint_stock, counterpoint_locations, counterpoint_registers, counterpoint_log
+// counterpoint_stock, counterpoint_locations, counterpoint_registers, counterpoint_timeclock, counterpoint_log
 
 const enc = new TextEncoder();
 const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
@@ -180,6 +181,45 @@ async function pullRegisters(env, full) {
   return docs.length;
 }
 
+// Time clock (till PIN clock-in/out): staffName, employeeCode, locationId, clockIn/clockOut, localDate,
+// localClockIn/Out, minutes, source, autoClosed. Ops scores lateness against the weekly roster from these.
+// Needs scope timeclock:read — tries COUNTERPOINT_TIMECLOCK_KEY, then the registers key, then the main key
+// (first one that is not refused). Bookmark: counterpoint_log/last_timeclock_sync (1 h overlap); first run
+// reads the last 14 days. Never throws.
+async function pullTimeClock(env, full) {
+  const keys = [env.COUNTERPOINT_TIMECLOCK_KEY, env.COUNTERPOINT_REGISTERS_KEY, env.COUNTERPOINT_API_KEY].filter(Boolean);
+  const last = full ? null : await fsGetDoc(env, 'counterpoint_log', 'last_timeclock_sync').catch(() => null);
+  const startedAt = new Date().toISOString();
+  const base = new URLSearchParams({ limit: '100' });
+  if (last && last.at) base.set('updatedSince', new Date(Date.parse(last.at) - 3600e3).toISOString());
+  else base.set('from', new Date(Date.now() - 14 * 864e5).toISOString().slice(0, 10));
+  let docs = [], cursor = null, error = null, keyIdx = 0;
+  for (; keyIdx < keys.length; keyIdx++) {
+    docs = []; cursor = null; error = null;
+    let pages = 0;
+    try {
+      do {
+        const q = new URLSearchParams(base);
+        if (cursor) q.set('cursor', cursor);
+        const b = await cp(env, '/time-clock/entries?' + q, {}, keys[keyIdx]);
+        const d = b.data !== undefined ? b.data : b;
+        const list = Array.isArray(d) ? d : d.entries || d.items || [];
+        list.forEach((e) => docs.push({ col: 'counterpoint_timeclock', id: String(e.id), data: { ...e, id: String(e.id) } }));
+        cursor = Array.isArray(d) ? null : d.nextCursor || null;
+      } while (cursor && ++pages < 20);
+      break;
+    } catch (e) {
+      error = String(e.message || e).slice(0, 300);
+      if (!/ 40[13] /.test(error)) break;   // only a refused key moves on to the next key
+    }
+  }
+  if (docs.length) await fsWrite(env, docs);
+  const log = { entries_seen: docs.length, error, key: error ? null : ['timeclock', 'registers', 'main'][keyIdx] || null };
+  if (!error && !cursor) log.at = startedAt;   // only advance when every page was read
+  await fsWrite(env, [{ col: 'counterpoint_log', id: 'last_timeclock_sync', data: log, merge: true }]);
+  return docs.length;
+}
+
 // full = manual "Sync now": walk the whole sales history. Otherwise (5-minute cron) only what is new
 // since the last complete sync, with an hour of overlap so nothing at the boundary is missed.
 async function pullAll(env, full) {
@@ -218,13 +258,15 @@ async function pullAll(env, full) {
   if (!salesRes.truncated) log.at = new Date().toISOString();
   await fsWrite(env, [{ col: 'counterpoint_log', id: 'last_sync', data: log, merge: true }]);
   const regs = await pullRegisters(env, full).catch(() => 0);
-  return docs.length + regs;
+  const clocks = await pullTimeClock(env, full).catch(() => 0);
+  return docs.length + regs + clocks;
 }
 
 async function handleEvent(env, evt) {
   const { event, data } = evt;
   if (event === 'sale.created' || event === 'refund.created') return fsWrite(env, [saleDoc({ ...data, kind: event })]);
   if (event === 'register.opened' || event === 'register.closed') return fsWrite(env, [{ col: 'counterpoint_registers', id: String(data.id), data }]);
+  if (event.startsWith('shift.') && data && data.id != null) return fsWrite(env, [{ col: 'counterpoint_timeclock', id: String(data.id), data: { ...data, id: String(data.id) } }]);
   if (event.startsWith('product.')) return fsWrite(env, [productDoc({ ...data, archived: event === 'product.deleted' || !!data.archived })]);
   if (event === 'inventory.adjusted') return fsWrite(env, [{ col: 'counterpoint_stock', id: `${data.locationId}_${data.sku || data.productId}`, data }]);
   return fsWrite(env, [{ col: 'counterpoint_log', id: `evt_${Date.now()}`, data: { event, data } }]);
