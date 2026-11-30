@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-130 -->
+<!-- CB_BUILD:20261130-143 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-130";
+  var BUILD = "20261130-143";
   (function() {
     function checkFresh() {
       try {
@@ -1918,7 +1918,7 @@ function migrateState(s) {
   }
 
   // Haïdi, 2026-11-30: one name everywhere — "SeaSalt Vanilla" (was "Vanilla Sea Salt" in ops), the Brix salted vanilla
-  // syrup: 1000 ml bottle = 250 LE → 0.25 LE/ml, counted in ml (Counterpoint ING-SEASALT-VANILLA, unit ml, same change).
+  // syrup: 1 L bottle (price corrected to 260 LE below, _brix_bottles_v1), counted in ml (Counterpoint ING-SEASALT-VANILLA, unit ml, same change).
   // Also sold as an extra: "Extra SeaSalt Vanilla" (CP ADD-SEASALT-VANILLA, 20 ml) and as the "SeaSalt Vanilla" option of
   // the CP "Add-ons" group — both 55 LE incl. VAT (48.25 ex-VAT), same as Extra Salted Caramel Sauce.
   if (!s._seasalt_vanilla_v1 && Array.isArray(s.items)) {
@@ -1960,6 +1960,27 @@ function migrateState(s) {
       Object.assign(it, { active: false, merged_into: keep.id, last_edited_at: TS });
     });
     s._seasalt_vanilla_dup_v1 = true;
+  }
+  // Haïdi, 2026-11-30 (correction): both Brix bottles are 1 L — SeaSalt Vanilla 260 LE (0.26/ml), Salted Caramel Sauce
+  // 250 LE (0.25/g). Counterpoint ingredient costs set to match; Extra SeaSalt Vanilla cost = 20 ml × 0.26 = 5.20.
+  if (!s._brix_bottles_v1 && Array.isArray(s.items)) {
+    const TS = "2026-11-30T16:00:00.000Z";
+    s.purchase_units = s.purchase_units || {};
+    [["ING-SEASALT-VANILLA", 260], ["ING-SALTED-CARAMEL-SAUCE", 250]].forEach(([sku, price]) => {
+      const it = s.items.find(x => x.cp_sku === sku && x.active !== false);
+      if (!it) return;
+      const old = s.purchase_units[it.id] || {};
+      if ((old.updated_at || "") > TS) return;
+      const op = Number(old.last_unit_price) || 0, opk = Number(old.pack_size_canonical) || 0;
+      const mine = old.updated_at === "2026-11-30T15:00:00.000Z";   // my wrong 250 from _seasalt_vanilla_v1: not a real previous price
+      const changed = !mine && op > 0 && opk === 1000 && op !== price;
+      s.purchase_units[it.id] = { ...old, unit_label: "bottle (1 L)", pack_size_canonical: 1000, last_unit_price: price,
+        prev_price: changed ? op : (old.prev_price || 0), prev_at: changed ? (old.updated_at || "") : (old.prev_at || ""),
+        manual: true, pack_set: true, by_name: "Haïdi", updated_at: TS };
+    });
+    const ex = (s.menu || []).find(m => m && m.pos_sku === "ADD-SEASALT-VANILLA");
+    if (ex && !((ex.last_edited_at || "") > TS)) Object.assign(ex, { cost_egp: 5.2, last_edited_at: TS });
+    s._brix_bottles_v1 = true;
   }
 }
 // The actual JSON.stringify(state) + localStorage write, split out of saveState() so
@@ -8646,7 +8667,7 @@ const INV_PRICE_REF = { asof: "2026-11-18T12:00:00Z", items: {
   "ING-OAT-MILK": { c: 0.18, s: "QUANTA" }, "ING-COCONUT-MILK": { c: 0.18, s: "QUANTA" }, "ING-ALOMD-MILK": { c: 0.18, s: "QUANTA" },
   "ING-CONDENSED-MILK": { c: 0.185, s: "JET" }, "ING-CHOCOLATE-SAUCE": { c: 0.2166, s: "JET" },
   "ING-WHITE-CHOCOLATE-SAUCE": { c: 0.2, s: "JET" }, "ING-SALTED-CARAMEL-SAUCE": { c: 0.25, s: "Brix" }, "ING-CARAMEL-SAUCE": { s: "JET" },
-  "ING-HAZELNUT-SYRUP": { c: 0.4218, s: "Brix" }, "ING-VANILLA-SYRUP": { c: 0.37, s: "BRIX" }, "ING-SEASALT-VANILLA": { c: 0.25, s: "Brix" },
+  "ING-HAZELNUT-SYRUP": { c: 0.4218, s: "Brix" }, "ING-VANILLA-SYRUP": { c: 0.37, s: "BRIX" }, "ING-SEASALT-VANILLA": { c: 0.26, s: "Brix" },
   "ING-MATCHA": { c: 3.876, s: "Dr Baby", f: true },   // 3,400 LE/kg before 14% tax = 3,876 after
   "ING-HONEY": { c: 0.171, s: "The Farms" }, "ING-HASKAP-BERRIES": { c: 0.9, s: "Haskap" },
   "ING-VANILLA-POWDER": { c: 0.36366, s: "QUANTA" }, "ING-COFFEE-POWDER": { c: 0.36366, s: "QUANTA" }, "ING-CHOCOLATE-POWDER": { c: 0.323, s: "QUANTA" },
@@ -23156,7 +23177,7 @@ routes.handbook = function (u) {
         { type: "bullets", items: ["Be welcoming and attentive to artists and creatives — they are our community.", "Encourage conversation and a sense of belonging in the space.", "Maintain calm and professionalism even during busy periods.", "Treat every customer as a guest in a creative home."] },
         { type: "subheader", text: "Add-ons vs Extras on the till (Counterpoint)" },
         { type: "para", text: "Both ways charge the customer the same price and take the same stock off the shelf (e.g. 20 ml syrup). The difference is only how it is rung up and how it shows on the receipt and in sales reports." },
-        { type: "bullets", items: ["<strong>Add-on — use this by default.</strong> Tap the drink (e.g. Latte); the till asks for add-ons; pick the option (Vanilla Syrup, Hazelnut Syrup, Honey, sauces, whipped cream, extra shot, milk). It is printed under the drink, not as its own line. Add-ons appear on coffee, matcha, hot chocolate and signature drinks.", "<strong>Extra — only when the add-on is not offered.</strong> A separate button in the <strong>Extras</strong> category (e.g. Extra Vanilla Syrup, Extra Honey, Extra Oat Milk). It prints as its own line. Use it for a tea, or when the customer asks for it after the drink was already paid.", "Never ring both for the same request — that charges the customer twice and takes the syrup off stock twice.", "Vanilla Syrup and Hazelnut Syrup: <strong>40 LE</strong> (incl. VAT), 20 ml per add-on.", "SeaSalt Vanilla (add-on) / Extra SeaSalt Vanilla: <strong>55 LE</strong> (incl. VAT), 20 ml — same price as Salted Caramel Sauce."] },
+        { type: "bullets", items: ["<strong>Add-on — use this by default.</strong> Tap the drink (e.g. Latte); the till asks for add-ons; pick the option (Vanilla Syrup, Hazelnut Syrup, Honey, sauces, whipped cream, extra shot, milk). It is printed under the drink, not as its own line. Add-ons appear on coffee, matcha, hot chocolate and signature drinks.", "<strong>Extra — only when the add-on is not offered.</strong> A separate button in the <strong>Extras</strong> category (e.g. Extra Vanilla Syrup, Extra Honey, Extra Oat Milk). It prints as its own line. Use it for a tea, or when the customer asks for it after the drink was already paid.", "Never ring both for the same request — that charges the customer twice and takes the syrup off stock twice.", "Vanilla Syrup and Hazelnut Syrup: <strong>40 LE</strong> (incl. VAT), 20 ml per add-on.", "SeaSalt Vanilla (add-on) / Extra SeaSalt Vanilla: <strong>55 LE</strong> (incl. VAT), 20 ml — same price as Salted Caramel Sauce. Both come from Brix in 1 L bottles."] },
       ],
       ar_content: [
         { type: "para", text: "الخدمة في كوفي بيتس يجب أن تعكس الدفء والاحترافية. كل تفاعل هو جزء من تجربة كوفي بيتس الإبداعية." },
