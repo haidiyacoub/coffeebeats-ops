@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261130-183 -->
+<!-- CB_BUILD:20261130-186 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261130-183";
+  var BUILD = "20261130-186";
   (function() {
     function checkFresh() {
       try {
@@ -1950,24 +1950,6 @@ function migrateState(s) {
       if (!((ex.last_edited_at || "") > TS)) Object.assign(ex, { name: "Extra SeaSalt Vanilla", pos_sku: "ADD-SEASALT-VANILLA", price_egp: 55, cost_egp: 5, last_edited_at: TS });
     }
     s._seasalt_vanilla_v1 = true;
-  }
-  // 2026-11-30: salted caramel sauce → syrup in the saved handbook recipes (amounts g → ml, same numbers).
-  if (!s._hb_salted_caramel_syrup_v1 && Array.isArray(s.handbook_recipes)) {
-    const fx = t => typeof t !== "string" ? t : t
-      .replace(/Salted caramel sauce: (\d+) g/g, "Salted caramel syrup: $1 ml")
-      .replace(/Add (\d+) g salted caramel sauce/g, "Add $1 ml salted caramel syrup")
-      .replace(/salted caramel sauce/g, "salted caramel syrup").replace(/Salted Caramel Sauce/g, "Salted Caramel Syrup");
-    const TS = "2026-11-30T17:00:00.000Z";
-    s.handbook_recipes.forEach(r => {
-      if (!r || (r.last_edited_at || "") > TS) return;
-      const before = JSON.stringify([r.name, r.ingredients, r.steps]);
-      r.name = fx(r.name);
-      if (r.name === "Salted Caramel Syrup") r.name = "Extra Salted Caramel Syrup";
-      if (Array.isArray(r.ingredients)) r.ingredients = r.ingredients.map(fx);
-      if (Array.isArray(r.steps)) r.steps = r.steps.map(fx);
-      if (JSON.stringify([r.name, r.ingredients, r.steps]) !== before) r.last_edited_at = TS;
-    });
-    s._hb_salted_caramel_syrup_v1 = true;
   }
   // Same item under its old name (an empty "Vanilla Sea Salt" with no Counterpoint link, re-added by the old seed) → merged.
   if (!s._seasalt_vanilla_dup_v1 && Array.isArray(s.items)) {
@@ -22815,6 +22797,25 @@ routes.handbook = function (u) {
     const _add = handbookExcelFillRecipes().filter(r => r.id === "hb_xl_x_seasalt_vanilla" && !_ids.has(r.id) && !_names.has(_norm(r.name)));
     if (_add.length) state.handbook_recipes.push(..._add);
     state._hb_seasalt_vanilla_v1 = true;
+    saveState();
+  }
+  // 2026-11-30: salted caramel sauce → syrup in the saved handbook recipes (amounts g → ml, same numbers).
+  if (!state._hb_salted_caramel_syrup_v2 && _pulledThisSession && Array.isArray(state.handbook_recipes)) {
+    const fx = t => typeof t !== "string" ? t : t
+      .replace(/Salted caramel sauce: (\d+) g/g, "Salted caramel syrup: $1 ml")
+      .replace(/Add (\d+) g salted caramel sauce/g, "Add $1 ml salted caramel syrup")
+      .replace(/salted caramel sauce/g, "salted caramel syrup").replace(/Salted Caramel Sauce/g, "Salted Caramel Syrup");
+    const TS = "2026-11-30T17:00:00.000Z";
+    state.handbook_recipes.forEach(r => {
+      if (!r || (r.last_edited_at || "") > TS) return;
+      const before = JSON.stringify([r.name, r.ingredients, r.steps]);
+      r.name = fx(r.name);
+      if (r.name === "Salted Caramel Syrup") r.name = "Extra Salted Caramel Syrup";
+      if (Array.isArray(r.ingredients)) r.ingredients = r.ingredients.map(fx);
+      if (Array.isArray(r.steps)) r.steps = r.steps.map(fx);
+      if (JSON.stringify([r.name, r.ingredients, r.steps]) !== before) r.last_edited_at = TS;
+    });
+    state._hb_salted_caramel_syrup_v2 = true;
     saveState();
   }
 
