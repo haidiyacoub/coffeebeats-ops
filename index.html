@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261201-719 -->
+<!-- CB_BUILD:20261201-727 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261201-719";
+  var BUILD = "20261201-727";
   (function() {
     function checkFresh() {
       try {
@@ -23156,13 +23156,13 @@ routes.handbook = function (u) {
     lang = "en";
     btnLangEn.style.background = "var(--ink)"; btnLangEn.style.color = "var(--accent)";
     btnLangAr.style.background = ""; btnLangAr.style.color = "";
-    buildTopTabs(); buildTabs(); updateSearchPlaceholder(); renderRecipes(); buildOMSection(); buildStudyGuideSection(); buildRefGuide();
+    buildTopTabs(); buildTabs(); updateSearchPlaceholder(); renderRecipes(); buildOMSection(); buildStudyGuideSection(); buildEventsSection(); buildRefGuide();
   });
   btnLangAr.addEventListener("click", () => {
     lang = "ar";
     btnLangAr.style.background = "var(--ink)"; btnLangAr.style.color = "var(--accent)";
     btnLangEn.style.background = ""; btnLangEn.style.color = "";
-    buildTopTabs(); buildTabs(); updateSearchPlaceholder(); renderRecipes(); buildOMSection(); buildStudyGuideSection(); buildRefGuide();
+    buildTopTabs(); buildTabs(); updateSearchPlaceholder(); renderRecipes(); buildOMSection(); buildStudyGuideSection(); buildEventsSection(); buildRefGuide();
   });
 
   // ── Top-level section tabs ──
@@ -23170,7 +23170,7 @@ routes.handbook = function (u) {
   const topTabBar = el("div", { class: "tabs" });
   function buildTopTabs() {
     topTabBar.innerHTML = "";
-    const tabDefs = [["recipes", "Drinks Recipe", "وصفات المشروبات"], ["study_guide", "Study Guide", "دليل الباريستا"], ["operating_model", "Operating Model", "النموذج التشغيلي"]];
+    const tabDefs = [["recipes", "Drinks Recipe", "وصفات المشروبات"], ["study_guide", "Study Guide", "دليل الباريستا"], ["operating_model", "Operating Model", "النموذج التشغيلي"], ["events", "Events", "الإيفنتات"]];
     tabDefs.forEach(([tab, enLabel, arLabel]) => {
       const label = lang === "ar" ? arLabel : enLabel;
       const btn = el("button", { class: "tab" + (activeTab === tab ? " on" : "") }, label);
@@ -23977,8 +23977,12 @@ routes.handbook = function (u) {
         { type: "para", text: "ارفعه إلى رئيس البريستا أو المالك خلال سبعة أيام من نهاية الشهر. يمكن للمالك تصحيح البصمات والخصومات، وتُعاد حسبة الخصومات التلقائية أو تُسحب عند تصحيح البصمة أو السجل الأصلي." },
       ]
     },
+  ];
+
+  // ── Events (separate tile, next to Operating Model) ──
+  const EVENTS_SECTIONS = [
     {
-      number: "16", title: "Events", ar_title: "الإيفنتات",
+      number: "EV", title: "Events", ar_title: "الإيفنتات",
       content: [
         { type: "para", text: "Good morning 👋 We have an event on [date] at [location] ☕. This is the list of things that travel out from the branch — get it all ready a day before and review it before the van moves:" },
         { type: "subheader", text: "Stand & Setup" },
@@ -24024,6 +24028,7 @@ routes.handbook = function (u) {
   const canEditOM = u && ["owner", "head_barista"].includes(u.role);
   const operatingModelSection = el("div", {});
   const studyGuideSection = el("div", {});
+  const eventsSection = el("div", {});
 
   function buildSectionCards(sections, container) {
     container.innerHTML = "";
@@ -24117,11 +24122,14 @@ routes.handbook = function (u) {
 
   function buildOMSection() { buildSectionCards(OM_SECTIONS, operatingModelSection); }
   function buildStudyGuideSection() { buildSectionCards(STUDY_GUIDE_SECTIONS, studyGuideSection); }
+  function buildEventsSection() { buildSectionCards(EVENTS_SECTIONS, eventsSection); }
 
   buildOMSection();
   buildStudyGuideSection();
+  buildEventsSection();
   wrap.appendChild(studyGuideSection);
   wrap.appendChild(operatingModelSection);
+  wrap.appendChild(eventsSection);
 
   function omContentToText(content) {
     return content.map(item => {
@@ -24204,6 +24212,7 @@ routes.handbook = function (u) {
     recipesSection.style.display = activeTab === "recipes" ? "" : "none";
     studyGuideSection.style.display = activeTab === "study_guide" ? "" : "none";
     operatingModelSection.style.display = activeTab === "operating_model" ? "" : "none";
+    eventsSection.style.display = activeTab === "events" ? "" : "none";
   }
   renderSections();
 
@@ -25226,17 +25235,19 @@ routes.app_guide = function (u) {
       en_title: "Barista Handbook",
       ar_title: "دليل البريستا",
       en_steps: [
-        "Tap <strong>Barista Handbook</strong> — it has three tabs: <strong>Drinks Recipe</strong>, <strong>Study Guide</strong>, and <strong>Operating Model</strong>.",
+        "Tap <strong>Barista Handbook</strong> — it has four tabs: <strong>Drinks Recipe</strong>, <strong>Study Guide</strong>, <strong>Operating Model</strong>, and <strong>Events</strong>.",
         "<strong>Drinks Recipe tab:</strong> Browse all drink recipes. Use the category chips (Hot Espresso, Iced Coffee, Signature Drinks, etc.) or the search bar. Each card shows ingredients and step-by-step preparation. Head baristas and owners can add or edit recipes.",
         "<strong>Study Guide tab:</strong> The red <strong>VERY IMPORTANT</strong> Barista Study Guide — the 8 selling principles, what you must know by heart, and the Hario Switch / Siphon brewing guide. Its 9 quiz questions are at the end of every Monthly Test.",
-        "<strong>Operating Model tab:</strong> The full Operations Manual — 16 sections covering every process in the café. Owners and head baristas can edit any section directly in the app by tapping the <strong>Edit</strong> button on the section card.",
+        "<strong>Operating Model tab:</strong> The full Operations Manual — 15 sections covering every process in the café. Owners and head baristas can edit any section directly in the app by tapping the <strong>Edit</strong> button on the section card.",
+        "<strong>Events tab:</strong> The event checklist — stand & setup, equipment, supplies, ingredients, barista tools and cleaning — for whatever needs to travel out to a pop-up or activation.",
         "☕ <strong>The Artist on the till:</strong> every V60, Hario Switch and Siphon is rung up as The Artist (hot or Ice). The till asks for <strong>Brew</strong>: pick the method + beans you actually used (V60 · Ethiopian is pre-selected). It decides which coffee (Type 3 Ethiopian / Type 4 Colombian) and how many grams come off stock. Full list: Operating Model → section 1.",
       ],
       ar_steps: [
-        "اضغط على <strong>دليل البريستا</strong> — يحتوي على ثلاثة تبويبات: <strong>وصفات المشروبات</strong>، <strong>دليل الباريستا</strong>، و<strong>نموذج التشغيل</strong>.",
+        "اضغط على <strong>دليل البريستا</strong> — يحتوي على أربعة تبويبات: <strong>وصفات المشروبات</strong>، <strong>دليل الباريستا</strong>، <strong>نموذج التشغيل</strong>، و<strong>الإيفنتات</strong>.",
         "<strong>تبويب وصفات المشروبات:</strong> تصفح جميع الوصفات. استخدم تصنيفات الفئات (ساخن، بارد، مشروبات مميزة، إلخ) أو شريط البحث. رؤساء البريستا والملاك يمكنهم إضافة وصفات أو تعديلها.",
         "<strong>تبويب دليل الباريستا:</strong> الكارت الأحمر <strong>مهم جداً</strong> — المبادئ الـ 8 للبيع، المعلومات اللي لازم تكون حافظها، ودليل تحضير Hario Switch والـ Siphon. أسئلة الكويز (9 أسئلة) في آخر كل اختبار شهري.",
-        "<strong>تبويب نموذج التشغيل:</strong> الدليل التشغيلي الكامل — 16 قسماً. يمكن للملاك ورؤساء البريستا تعديل أي قسم مباشرةً في التطبيق بالضغط على زر <strong>تعديل</strong>.",
+        "<strong>تبويب نموذج التشغيل:</strong> الدليل التشغيلي الكامل — 15 قسماً. يمكن للملاك ورؤساء البريستا تعديل أي قسم مباشرةً في التطبيق بالضغط على زر <strong>تعديل</strong>.",
+        "<strong>تبويب الإيفنتات:</strong> قايمة فعاليات الإيفنت — الستاند والتجهيزات، المعدات، المستلزمات، الخامات، أدوات الباريستا، والتنظيف — لأي حاجة هتتنقل لإيفنت أو أكتيفيشن.",
         "☕ <strong>ذا آرتيست على الكاشير:</strong> أي V60 أو هاريو سويتش أو سايفون بيتسجل The Artist (سخن أو Ice). الكاشير هيسأل عن <strong>Brew</strong>: اختار الطريقة + البن اللي استخدمته فعلاً (V60 · Ethiopian متختار تلقائياً). ده اللي بيحدد نوع القهوة (نوع 3 إثيوبي / نوع 4 كولومبي) وكام جرام يتخصم من المخزون. القائمة كاملة: نموذج التشغيل ← القسم 1.",
       ],
     },
