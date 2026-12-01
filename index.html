@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261201-189 -->
+<!-- CB_BUILD:20261201-206 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261201-189";
+  var BUILD = "20261201-206";
   (function() {
     function checkFresh() {
       try {
@@ -7079,7 +7079,7 @@ routes.shift_close_new = function (u) {
   let cinemaFreeNote  = "";
 
   // Management drinks — dynamic rows [{who, drink}]
-  const MANAGERS = ["Haïdi", "Luke", "Youssef"];
+  const MANAGERS = ["Haïdi", "Luke", "Fady", "Ashraf"];
   let mgmtDrinks = [{ who: "Haïdi", drink: "" }];
 
   // Discount receipt photos — managed by makePhotoField
@@ -7222,7 +7222,7 @@ routes.shift_close_new = function (u) {
         el("div", { style: { fontWeight: "600" } }, T("Discounts rung up in Counterpoint","الخصومات المسجلة في Counterpoint")),
         ...Object.values(cpPull.discounts).map(g => el("div", { class: "muted small" },
           `${g.name} · ${g.count} sale(s) · ${money(g.amount)}${g.drinks.length ? " · " + g.drinks.join(", ") : ""}`)),
-        el("div", { class: "muted small", style: { marginTop: "4px" } }, T("Names containing barista/staff, hospitality/cinema, or management/Haïdi/Luke/Youssef are filled into the drink logs below. Check them.","الأسماء التي تحتوي على بريستا/موظف أو ضيافة/سينما أو إدارة/هايدي/لوك/يوسف تُعبَّأ في سجلات المشروبات أدناه. راجعها.")),
+        el("div", { class: "muted small", style: { marginTop: "4px" } }, T("Names containing barista/staff, hospitality/cinema, or management/Haïdi/Luke/Fady/Ashraf are filled into the drink logs below. Check them.","الأسماء التي تحتوي على بريستا/موظف أو ضيافة/سينما أو إدارة/هايدي/لوك/فادي/أشرف تُعبَّأ في سجلات المشروبات أدناه. راجعها.")),
       ]));
     }
     if (cashOnly) {
@@ -7322,7 +7322,7 @@ routes.shift_close_new = function (u) {
 
     // ── Management drinks ──
     form.appendChild(el("h2", { style: { marginTop: "14px" } }, T("Management drinks","مشروبات الإدارة")));
-    form.appendChild(el("div", { class: "muted small" }, T("Log each drink consumed by Haïdi, Luke, or Youssef — who had what.","سجّل كل مشروب استهلكه هايدي أو لوك أو يوسف — من أخذ ماذا.")));
+    form.appendChild(el("div", { class: "muted small" }, T("Log each drink consumed by Haïdi, Luke, Fady or Ashraf — who had what.","سجّل كل مشروب استهلكه هايدي أو لوك أو فادي أو أشرف — من أخذ ماذا.")));
     form.appendChild(mgmtBox);
     drawMgmt();
     form.appendChild(el("button", {
@@ -7370,7 +7370,7 @@ routes.shift_close_new = function (u) {
         const who = (g.notes[0] || "").slice(0, 40);
         const drinks = g.drinks.length ? g.drinks : Array(g.count).fill(g.name);
         if (/hospitality|cinema|guest|ضيافة/i.test(g.name)) { hospCount += g.count; hospNames.push(g.name + (g.notes.length ? " — " + g.notes.join("; ") : "")); }
-        else if (/manag|owner|haidi|haïdi|luke|youssef|إدارة/i.test(g.name)) {
+        else if (/manag|owner|haidi|haïdi|luke|fady|fadi|ashraf|إدارة/i.test(g.name)) {
           const m = MANAGERS.find(x => new RegExp(x, "i").test(g.name + " " + g.notes.join(" "))) || MANAGERS[0];
           drinks.forEach(d => mgR.push({ who: m, drink: d }));
         }
@@ -23394,7 +23394,7 @@ routes.handbook = function (u) {
       content: [
         { type: "para", text: "The shift close is completed in the Operations App at the end of every shift by the barista closing the branch. It is the end-of-shift money and handover report — never leave without submitting it." },
         { type: "subheader", text: "What you enter" },
-        { type: "bullets", items: ["<strong>Date</strong> and <strong>closing barista</strong> (your name).", "<strong>Counterpoint fills it in.</strong> When the form opens it reads the day's Counterpoint sales and fills in InstaPay, card/visa, Talabat (credit), Talabat (cash) and the complimentary drinks rung up with a discount. Check them; tap ↻ Refresh from Counterpoint after the last sale. Closing for yesterday (after midnight, or a missed close)? Tap ⬇ Sync the day before — it switches the date to yesterday and fills everything from that day's Counterpoint sales and drawer close.", "<strong>Close the drawer in Counterpoint first.</strong> Count the cash and close the drawer in Counterpoint as usual, after the last sale. The ops form then reads that close and fills in the cash taken (the opening float is left out) and shows the float, counted, expected, any pay-ins / pay-outs and any sale rung up after the close. If the drawer is still open, the form asks you to close it first. Pay-outs from the drawer must also be logged as a purchase or overhead paid from Maadi sales cash. The form shows what Counterpoint expects and whether you are short or over. A difference of 50 LE or more must be explained in Extra money notes and is sent to the owner and the cash-status leader.", "<strong>Barista allowance drinks</strong> — any staff drinks taken during the shift, one row per drink (who + what).", "<strong>Hospitality / cinema free drinks</strong> — count and a short note.", "<strong>Management drinks</strong> — comps given to Haïdi, Luke or Youssef.", "<strong>Extra money notes</strong> — explain any surplus or shortfall vs Counterpoint (required for 50 LE or more).", "<strong>Notes</strong> — waste, breakages, handover info, anything unusual."] },
+        { type: "bullets", items: ["<strong>Date</strong> and <strong>closing barista</strong> (your name).", "<strong>Counterpoint fills it in.</strong> When the form opens it reads the day's Counterpoint sales and fills in InstaPay, card/visa, Talabat (credit), Talabat (cash) and the complimentary drinks rung up with a discount. Check them; tap ↻ Refresh from Counterpoint after the last sale. Closing for yesterday (after midnight, or a missed close)? Tap ⬇ Sync the day before — it switches the date to yesterday and fills everything from that day's Counterpoint sales and drawer close.", "<strong>Close the drawer in Counterpoint first.</strong> Count the cash and close the drawer in Counterpoint as usual, after the last sale. The ops form then reads that close and fills in the cash taken (the opening float is left out) and shows the float, counted, expected, any pay-ins / pay-outs and any sale rung up after the close. If the drawer is still open, the form asks you to close it first. Pay-outs from the drawer must also be logged as a purchase or overhead paid from Maadi sales cash. The form shows what Counterpoint expects and whether you are short or over. A difference of 50 LE or more must be explained in Extra money notes and is sent to the owner and the cash-status leader.", "<strong>Barista allowance drinks</strong> — any staff drinks taken during the shift, one row per drink (who + what).", "<strong>Hospitality / cinema free drinks</strong> — count and a short note.", "<strong>Management drinks</strong> — comps given to Haïdi, Luke, Fady or Ashraf.", "<strong>Extra money notes</strong> — explain any surplus or shortfall vs Counterpoint (required for 50 LE or more).", "<strong>Notes</strong> — waste, breakages, handover info, anything unusual."] },
         { type: "subheader", text: "Mandatory Photo Rule" },
         { type: "para", text: "If one or more drinks are added anywhere in the shift close (allowance, hospitality or management), at least one photo must be attached before you can submit. Multiple photos are allowed and encouraged." },
         { type: "subheader", text: "Submitting" },
@@ -23403,7 +23403,7 @@ routes.handbook = function (u) {
       ar_content: [
         { type: "para", text: "يُكمِل البريستا المُغلِق للفرع شاشة إغلاق الشيفت في تطبيق العمليات في نهاية كل شيفت. هي تقرير نهاية الشيفت للأموال والتسليم — لا تغادر أبداً دون تقديمها." },
         { type: "subheader", text: "ما الذي تُدخله" },
-        { type: "bullets", items: ["<strong>التاريخ</strong> و<strong>البريستا المُغلِق</strong> (اسمك).", "<strong>Counterpoint يملؤه.</strong> عند فتح النموذج يقرأ مبيعات اليوم من Counterpoint ويملأ إنستاباي والبطاقة/الفيزا وطلبات (آجل) وطلبات (كاش) والمشروبات المجانية المسجلة بخصم. راجعها، واضغط ↻ تحديث من Counterpoint بعد آخر عملية بيع. تُغلق شيفت الأمس (بعد منتصف الليل أو إغلاق فائت)؟ اضغط ⬇ مزامنة اليوم السابق — يغيّر التاريخ إلى الأمس ويملأ كل شيء من مبيعات Counterpoint وإغلاق الدرج لذلك اليوم.", "<strong>أغلق الدرج في Counterpoint أولاً.</strong> عُدّ الكاش وأغلق الدرج في Counterpoint كالمعتاد بعد آخر عملية بيع. يقرأ نموذج العمليات هذا الإغلاق ويملأ الكاش المحصّل (بدون الفكة الافتتاحية) ويعرض الفكة والمعدود والمتوقع وأي إيداعات / مدفوعات وأي عملية بيع بعد الإغلاق. إذا كان الدرج ما زال مفتوحاً يطلب منك النموذج إغلاقه أولاً. المدفوعات من الدرج يجب تسجيلها أيضاً كمشتريات أو مصروفات مدفوعة من كاش مبيعات المعادي. يعرض النموذج ما يتوقعه Counterpoint وهل يوجد نقص أو زيادة. أي فرق 50 جنيه أو أكثر يجب شرحه في ملاحظات الأموال الإضافية ويُرسَل للمالك ولمسؤول حالة الكاش.", "<strong>مشروبات بدل البريستا</strong> — أي مشروبات موظفين أُخذت خلال الشيفت، صف لكل مشروب (من + ماذا).", "<strong>مشروبات الضيافة / السينما المجانية</strong> — العدد وملاحظة قصيرة.", "<strong>مشروبات الإدارة</strong> — المجانيات المقدَّمة لهايدي أو لوك أو يوسف.", "<strong>ملاحظات أموال إضافية</strong> — اشرح أي زيادة أو نقص عن Counterpoint (إلزامي لـ 50 جنيه أو أكثر).", "<strong>ملاحظات</strong> — الهدر، الكسر، معلومات التسليم، أي شيء غير عادي."] },
+        { type: "bullets", items: ["<strong>التاريخ</strong> و<strong>البريستا المُغلِق</strong> (اسمك).", "<strong>Counterpoint يملؤه.</strong> عند فتح النموذج يقرأ مبيعات اليوم من Counterpoint ويملأ إنستاباي والبطاقة/الفيزا وطلبات (آجل) وطلبات (كاش) والمشروبات المجانية المسجلة بخصم. راجعها، واضغط ↻ تحديث من Counterpoint بعد آخر عملية بيع. تُغلق شيفت الأمس (بعد منتصف الليل أو إغلاق فائت)؟ اضغط ⬇ مزامنة اليوم السابق — يغيّر التاريخ إلى الأمس ويملأ كل شيء من مبيعات Counterpoint وإغلاق الدرج لذلك اليوم.", "<strong>أغلق الدرج في Counterpoint أولاً.</strong> عُدّ الكاش وأغلق الدرج في Counterpoint كالمعتاد بعد آخر عملية بيع. يقرأ نموذج العمليات هذا الإغلاق ويملأ الكاش المحصّل (بدون الفكة الافتتاحية) ويعرض الفكة والمعدود والمتوقع وأي إيداعات / مدفوعات وأي عملية بيع بعد الإغلاق. إذا كان الدرج ما زال مفتوحاً يطلب منك النموذج إغلاقه أولاً. المدفوعات من الدرج يجب تسجيلها أيضاً كمشتريات أو مصروفات مدفوعة من كاش مبيعات المعادي. يعرض النموذج ما يتوقعه Counterpoint وهل يوجد نقص أو زيادة. أي فرق 50 جنيه أو أكثر يجب شرحه في ملاحظات الأموال الإضافية ويُرسَل للمالك ولمسؤول حالة الكاش.", "<strong>مشروبات بدل البريستا</strong> — أي مشروبات موظفين أُخذت خلال الشيفت، صف لكل مشروب (من + ماذا).", "<strong>مشروبات الضيافة / السينما المجانية</strong> — العدد وملاحظة قصيرة.", "<strong>مشروبات الإدارة</strong> — المجانيات المقدَّمة لهايدي أو لوك أو فادي أو أشرف.", "<strong>ملاحظات أموال إضافية</strong> — اشرح أي زيادة أو نقص عن Counterpoint (إلزامي لـ 50 جنيه أو أكثر).", "<strong>ملاحظات</strong> — الهدر، الكسر، معلومات التسليم، أي شيء غير عادي."] },
         { type: "subheader", text: "قاعدة الصورة الإلزامية" },
         { type: "para", text: "إذا أُضيف مشروب واحد أو أكثر في أي مكان بإغلاق الشيفت (بدل، ضيافة أو إدارة)، يجب إرفاق صورة واحدة على الأقل قبل التقديم. يُسمح بأكثر من صورة ويُشجَّع عليه." },
         { type: "subheader", text: "التقديم" },
@@ -24809,7 +24809,7 @@ routes.app_guide = function (u) {
         "<strong>Extra money notes</strong> — explain any surplus or shortfall. Required when the cash is 50 LE or more off; that difference is also sent to the owner and the cash-status leader.",
         "<strong>Complimentary drinks</strong> — ring them up on Counterpoint with the right discount and they fill in here. Add any missing ones by hand (who + what).",
         "<strong>Hospitality / cinema free drinks</strong> — count + note.",
-        "<strong>Management drinks</strong> — one row per drink taken by Haïdi, Luke or Youssef.",
+        "<strong>Management drinks</strong> — one row per drink taken by Haïdi, Luke, Fady or Ashraf.",
         "<strong>Discount receipts</strong> — attach a photo of any signed discount receipt.",
         "⚠ If any drink was added anywhere (allowance, hospitality or management), at least one <strong>photo</strong> is required before you can submit.",
         "Tap <strong>Submit shift close</strong> — before you leave, every time.",
@@ -24822,7 +24822,7 @@ routes.app_guide = function (u) {
         "<strong>ملاحظات أموال إضافية</strong> — اشرح أي زيادة أو نقص. إلزامي إذا كان فرق الكاش 50 جنيه أو أكثر؛ ويُرسَل هذا الفرق أيضاً للمالك ولمسؤول حالة الكاش.",
         "<strong>المشروبات المجانية</strong> — سجّلها على Counterpoint بالخصم الصحيح فتظهر هنا تلقائياً. أضف أي مشروب ناقص يدوياً (من + ماذا).",
         "<strong>مشروبات الضيافة / السينما المجانية</strong> — العدد + ملاحظة.",
-        "<strong>مشروبات الإدارة</strong> — صف لكل مشروب أخذه هايدي أو لوك أو يوسف.",
+        "<strong>مشروبات الإدارة</strong> — صف لكل مشروب أخذه هايدي أو لوك أو فادي أو أشرف.",
         "<strong>إيصالات الخصم</strong> — أرفق صورة لأي إيصال خصم موقّع.",
         "⚠ إذا أُضيف أي مشروب في أي مكان (بدل، ضيافة أو إدارة)، يلزم إرفاق <strong>صورة</strong> واحدة على الأقل قبل التقديم.",
         "اضغط <strong>إرسال إغلاق الشيفت</strong> — قبل المغادرة، في كل مرة.",
