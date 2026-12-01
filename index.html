@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261201-662 -->
+<!-- CB_BUILD:20261201-665 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261201-662";
+  var BUILD = "20261201-665";
   (function() {
     function checkFresh() {
       try {
@@ -3882,12 +3882,14 @@ function isMobileDevice() {
 // stock, so ops stock = last count + purchases − waste − sales since that count.
 const _cp = { sales: null, maadiId: null, locIds: {}, at: 0, loading: null, ver: 0, recipes: null, catalog: null, catalogStarted: false, catalogLoading: null };
 // Counterpoint ingredient name → ops inventory item name, where the two systems call the same thing differently
-// Coffee type 1 = Sunrise Coffee, coffee type 2 = Core Coffee, coffee type 3 = Ethiopian Guji Hambela (Ritual, from 2026-12-01), coffee type 4 = Colombian (from 2026-12-01) (Counterpoint may use either naming).
+// All coffee from Ritual (2026-12-01): Type 1 = Sunrise, Type 2 = Core, Type 3 = Ethiopian Guji, Type 4 = Colombia Popayán, decaf = Moonlight.
+// Ops + Counterpoint item names carry the Ritual name ("Coffee Type 1 · Sunrise"); old names alias to the new ones.
 const CP_ING_ALIAS = { chocolatesauce: "Dark Chocolate Sauce",
-  sunrisecoffee: "Coffee type1", coffeetype1sunrisecoffee: "Coffee type1", coffeetype1: "Coffee type1",
-  corecoffee: "coffee type2", coffeetype2corecoffee: "coffee type2", coffeetype2: "coffee type2",
-  gujihambela: "Coffee type3", ethiopiangujihambela: "Coffee type3", ethiopiagujihambela: "Coffee type3", coffeetype3gujihambela: "Coffee type3", coffeetype3ethiopiangujihambela: "Coffee type3",
-  coffeetype4: "Coffee Type 4", colombian: "Coffee Type 4", colombiancoffee: "Coffee Type 4", coffeetype4colombian: "Coffee Type 4" };
+  sunrisecoffee: "Coffee Type 1 · Sunrise", coffeetype1sunrisecoffee: "Coffee Type 1 · Sunrise", coffeetype1: "Coffee Type 1 · Sunrise", sunrise: "Coffee Type 1 · Sunrise",
+  corecoffee: "Coffee Type 2 · Core", coffeetype2corecoffee: "Coffee Type 2 · Core", coffeetype2: "Coffee Type 2 · Core", core: "Coffee Type 2 · Core",
+  gujihambela: "Coffee Type 3 · Ethiopian Guji", ethiopiangujihambela: "Coffee Type 3 · Ethiopian Guji", ethiopiagujihambela: "Coffee Type 3 · Ethiopian Guji", coffeetype3gujihambela: "Coffee Type 3 · Ethiopian Guji", coffeetype3ethiopiangujihambela: "Coffee Type 3 · Ethiopian Guji", coffeetype3: "Coffee Type 3 · Ethiopian Guji", ethiopianguji: "Coffee Type 3 · Ethiopian Guji",
+  coffeetype4: "Coffee Type 4 · Colombia Popayán", colombian: "Coffee Type 4 · Colombia Popayán", colombiancoffee: "Coffee Type 4 · Colombia Popayán", coffeetype4colombian: "Coffee Type 4 · Colombia Popayán", colombiapopayan: "Coffee Type 4 · Colombia Popayán", colombiapopayn: "Coffee Type 4 · Colombia Popayán",
+  decafcoffee: "Decaf Coffee · Moonlight", decaf: "Decaf Coffee · Moonlight", moonlight: "Decaf Coffee · Moonlight", decafmoonlight: "Decaf Coffee · Moonlight" };
 const VAT_RATE = 1.14;   // Counterpoint prices are ex-VAT; the ops menu is VAT-inclusive
 let _cpUsageMemo = null;
 const _cpNrm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -4241,6 +4243,7 @@ async function cpPushPurchases() {
     cbStockSetpoints(u);
     await cbSyrupRenames(u);
     await cbCoffeeType4(u);
+    await cbCoffeeRitualNames(u);
     const tok = await firebase.auth().currentUser.getIdToken();
     const send = async (sku, loc, delta, key) => {
       const res = await fetch(COUNTERPOINT_WORKER + "/push", { method: "POST",
@@ -4311,6 +4314,39 @@ function cbStockSetpoints(u) {
     changed = true;
   }
   if (changed) saveState();
+}
+
+// Haïdi, 2026-12-01: every coffee is from Ritual and its item name carries the Ritual name, in ops and Counterpoint
+// (CP renamed the same day, SKUs unchanged). Renames the ops items once on an owner session and rewrites their
+// item_lock names too (the lock would otherwise put the old names back), and adds Ritual as supplier.
+const CB_COFFEE_RITUAL_NAMES = [
+  ["ING-COFFEE-TYPE-1", "inv_0001", "Coffee Type 1 · Sunrise", /^coffee ?type ?1\b/i],
+  ["ING-COFFEE-TYPE-2", "inv_0002", "Coffee Type 2 · Core", /^coffee ?type ?2\b/i],
+  ["ING-COFFEE-TYPE-3", "inv_0003", "Coffee Type 3 · Ethiopian Guji", /^coffee ?type ?3\b/i],
+  ["ING-COFFEE-TYPE-4", "inv_coffee_type_4", "Coffee Type 4 · Colombia Popayán", /^coffee ?type ?4\b/i],
+  ["ING-DECAF-COFFEE", "inv_0088", "Decaf Coffee · Moonlight", /^decaf coffee\b/i],
+];
+const CB_COFFEE_RITUAL_KEY = "coffee_ritual_names_20261201";
+async function cbCoffeeRitualNames(u) {
+  if (!u || u.role !== "owner" || !_pulledThisSession) return;
+  state.stock_setpoints_done = state.stock_setpoints_done || {};
+  if (state.stock_setpoints_done[CB_COFFEE_RITUAL_KEY]) return;
+  const TS = new Date().toISOString(), lock = {};
+  state.suppliers = state.suppliers || {};
+  for (const [sku, id, name, re] of CB_COFFEE_RITUAL_NAMES) {
+    const it = (state.items || []).find(i => i.cp_sku === sku) || (state.items || []).find(i => i.id === id)
+      || (state.items || []).find(i => i.active !== false && re.test(String(i.name || "").trim()));
+    if (!it) { console.warn("[cbCoffeeRitualNames] not found", sku); continue; }
+    Object.assign(it, { name, cp_sku: it.cp_sku || sku, last_edited_at: TS, last_edited_by: u.name });
+    lock[it.id] = { name, cp_sku: it.cp_sku };
+    const sup = Array.isArray(state.suppliers[it.id]) ? state.suppliers[it.id] : [];
+    if (!sup.some(x => /ritual/i.test(x.name || ""))) state.suppliers[it.id] = [...sup, { id: "sup_ritual_" + it.id, name: "Ritual", contact: "01102555158", notes: "" }];
+  }
+  try { await db.collection("state").doc("item_lock").set({ items: lock }, { merge: true }); }
+  catch (e) { console.warn("cbCoffeeRitualNames: lock failed — will retry next session", e); return; }
+  state.stock_setpoints_done[CB_COFFEE_RITUAL_KEY] = TS;
+  saveState();
+  console.log("[cbCoffeeRitualNames] done", Object.keys(lock));
 }
 
 // Haïdi, 2026-12-01: Coffee Type 4 = Colombian single origin, 1,250 LE/kg (Type 3 = Ethiopian Guji Hambela, Ritual,
@@ -8789,7 +8825,7 @@ const FOODICS_MENU_ALIAS = {
 const INV_PRICE_REF = { asof: "2026-11-18T12:00:00Z", items: {
   "ING-COFFEE-TYPE-1": { c: 0.895, s: "Ritual" }, "ING-COFFEE-TYPE-2": { c: 0.86, s: "Ritual" },
   "ING-COFFEE-TYPE-3": { c: 1.6, s: "Ritual" }, "ING-COFFEE-TYPE-4": { c: 1.25, s: "Ritual" }, "ING-TURKISH-COFFEE": { c: 0.5, s: "al-bahnawi" },
-  "ING-DECAF-COFFEE": { c: 1.45, s: "MOONLIGHT" },
+  "ING-DECAF-COFFEE": { c: 1.45, s: "Ritual" },
   "ING-FULL-CREAM-MILK": { c: 0.055, s: "Dina Farms" },
   "ING-OAT-MILK": { c: 0.18, s: "QUANTA" }, "ING-COCONUT-MILK": { c: 0.18, s: "QUANTA" }, "ING-ALOMD-MILK": { c: 0.18, s: "QUANTA" },
   "ING-CONDENSED-MILK": { c: 0.185, s: "JET" }, "ING-CHOCOLATE-SAUCE": { c: 0.2166, s: "JET" },
@@ -9132,7 +9168,7 @@ routes.items_list = function (u) {
 
   const wrap = el("div", {});
   wrap.appendChild(header(T("Inventory Items","أصناف المخزون"), T("Add, edit or remove items tracked in stock.","إضافة أو تعديل أو حذف الأصناف المتابعة في المخزون.")));
-  wrap.appendChild(el("div", { class: "muted", style: { fontSize: "12px", marginBottom: "10px" } }, "☕ " + T("Coffee type 1 = Sunrise Coffee · Coffee type 2 = Core Coffee · Coffee type 3 = Ethiopian Guji Hambela (Ritual, single origin) · Coffee type 4 = Colombian (single origin)","قهوة نوع 1 = صن رايز كوفي · قهوة نوع 2 = كور كوفي · قهوة نوع 3 = إثيوبيا جوجي هامبيلا (ريتشوال، سينجل أوريجن) · قهوة نوع 4 = كولومبي (سينجل أوريجن)")));
+  wrap.appendChild(el("div", { class: "muted", style: { fontSize: "12px", marginBottom: "10px" } }, "☕ " + T("All from Ritual: Coffee type 1 = Sunrise · Coffee type 2 = Core · Coffee type 3 = Ethiopian Guji (single origin) · Coffee type 4 = Colombia Popayán (single origin) · Decaf = Moonlight","كله من ريتشوال: قهوة نوع 1 = صن رايز · قهوة نوع 2 = كور · قهوة نوع 3 = إثيوبي جوجي (سينجل أوريجن) · قهوة نوع 4 = كولومبيا بوبايان (سينجل أوريجن) · الديكاف = مونلايت")));
 
   if (canEdit) {
     const addBtn = el("button", { class: "btn secondary", style: { marginBottom: "12px" } }, "➕ Add item");
@@ -23264,8 +23300,8 @@ routes.handbook = function (u) {
     const sec1Title = el("div", { style: { fontWeight: "700", fontSize: "13px", marginBottom: "8px", color: "var(--ink)" } },
       isAr ? "مواصفات استخلاص الإسبريسو" : "Espresso Extraction Profiles");
     const sec1Sub = el("div", { style: { fontSize: "12px", color: "var(--ink-dim)", marginBottom: "10px" } },
-      isAr ? "جميع المشروبات المعتمدة على الإسبريسو في كوفي بيتس تستخدم أحد ملفين للاستخلاص. ارجع دائمًا للوصفة للتأكد من النوع. نوع 1 = صن رايز كوفي · نوع 2 = كور كوفي · نوع 3 (V60) = إثيوبيا جوجي هامبيلا · نوع 4 = كولومبي (للهاريو سويتش والسايفون). الاتنين سينجل أوريجن."
-           : "All espresso-based drinks at Coffee Beats use one of two extraction profiles. Always refer to the recipe for which type to use. Coffee Type 1 = Sunrise Coffee · Coffee Type 2 = Core Coffee · Coffee Type 3 (V60) = Ethiopian Guji Hambela · Coffee Type 4 = Colombian (Hario Switch, Siphon). Both single origin.");
+      isAr ? "جميع المشروبات المعتمدة على الإسبريسو في كوفي بيتس تستخدم أحد ملفين للاستخلاص. ارجع دائمًا للوصفة للتأكد من النوع. كل البن من ريتشوال: نوع 1 = صن رايز · نوع 2 = كور · نوع 3 (V60) = إثيوبي جوجي · نوع 4 = كولومبيا بوبايان (للهاريو سويتش والسايفون) · الديكاف = مونلايت. نوع 3 ونوع 4 سينجل أوريجن."
+           : "All espresso-based drinks at Coffee Beats use one of two extraction profiles. Always refer to the recipe for which type to use. All beans from Ritual: Coffee Type 1 = Sunrise · Coffee Type 2 = Core · Coffee Type 3 (V60) = Ethiopian Guji · Coffee Type 4 = Colombia Popayán (Hario Switch, Siphon) · Decaf = Moonlight. Types 3 and 4 are single origin.");
     refBody.appendChild(sec1Title);
     refBody.appendChild(sec1Sub);
 
@@ -23273,8 +23309,8 @@ routes.handbook = function (u) {
     const tdStyle = { padding: "7px 10px", fontSize: "12px", verticalAlign: "top", borderBottom: "1px solid var(--border)" };
 
     const espHeaders = isAr
-      ? ["المعامل", "نوع 1 (صن رايز كوفي)", "نوع 2 (كور كوفي)", "نوع 3 (V60 · جوجي هامبيلا)", "كورتادو", "ملاحظات"]
-      : ["Parameter", "Coffee Type 1 (Sunrise Coffee)", "Coffee Type 2 (Core Coffee)", "Coffee Type 3 (V60 · Guji Hambela)", "Cortado", "Notes"];
+      ? ["المعامل", "نوع 1 (صن رايز)", "نوع 2 (كور)", "نوع 3 (V60 · إثيوبي جوجي)", "كورتادو", "ملاحظات"]
+      : ["Parameter", "Coffee Type 1 (Sunrise)", "Coffee Type 2 (Core)", "Coffee Type 3 (V60 · Ethiopian Guji)", "Cortado", "Notes"];
 
     const espRows = isAr ? [
       ["الجرعة", "18 غ", "18 غ", "18 غ", "18 غ (نوع 1)\nنوع 2 — فريق الكورتادو", "استخدم دائمًا ميزان دقيق\nزن الناتج\nadjust grind if off"],
