@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261201-727 -->
+<!-- CB_BUILD:20261201-808 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261201-727";
+  var BUILD = "20261201-808";
   (function() {
     function checkFresh() {
       try {
@@ -2124,6 +2124,10 @@ function queueSync() {
 
 let _syncRetryCount = 0;
 let _authRetryCount = 0;
+// Last sync failure (code + chunk + message), shown in the red banner so a phone
+// screenshot tells us exactly what failed. _syncRetryPending = a backoff retry is queued.
+let _lastSyncError = "";
+let _syncRetryPending = false;
 // Group an array of records by a month key derived from each record.
 // keyFn(record) should return a YYYY-MM string (or falsy to use a fallback bucket).
 function _groupByMonth(arr, keyFn) {
@@ -3113,8 +3117,18 @@ async function doSync() {
         _snapshotShard("signin_stamps"); _snapshotShard("snapshots");
       }) : Promise.resolve(),
     ];
-    await Promise.all([...writes, ...shardWrites]);
+    // allSettled, not all: one rejected chunk (e.g. a doc over 1 MB) used to abort the
+    // whole sync, so the healthy chunks never got snapshotted and were re-sent forever
+    // with the bad one. Now every chunk that succeeds is recorded; only the failed ones
+    // stay dirty, and the first failure is re-thrown so the banner can name it.
+    const settled = await Promise.allSettled([...writes, ...shardWrites]);
+    const failed = settled.filter(r => r.status === "rejected");
+    if (failed.length) {
+      if (failed.length > 1) console.error("[sync] chunks failed:", failed.map(f => `${f.reason && (f.reason.code || f.reason.name)} ${f.reason && f.reason._chunk || ""}`).join(" | "));
+      throw failed[0].reason;
+    }
     _firstSync = false;
+    _lastSyncError = "";
     state.settings.last_sync = now();
     pendingWrites = Math.max(0, pendingWrites - batchSize);
     _syncRetryCount = 0;
@@ -3152,6 +3166,7 @@ async function doSync() {
     const code = e.code || e.name || "unknown";
     const chunk = e._chunk ? ` (chunk: ${e._chunk})` : "";
     console.error(`Firebase sync failed [${code}]${chunk}`, e);
+    _lastSyncError = `${code}${chunk}${e && e.message ? " — " + String(e.message).slice(0, 140) : ""}`;
     // permission-denied / unauthenticated is almost always a stale or expired ID token,
     // NOT a real permission problem (every signed-in staff member may write /state).
     // Force-refresh the token and retry a couple of times BEFORE giving up, so a
@@ -3164,7 +3179,8 @@ async function doSync() {
       const delay = 1500 * _authRetryCount;
       console.warn(`[sync] auth error [${code}] — refreshed token, retrying in ${delay/1000}s (attempt ${_authRetryCount}/2)`);
       updateSyncBadge("syncing");
-      setTimeout(() => { syncInFlight = false; doSync(); }, delay);
+      _syncRetryPending = true;
+      setTimeout(() => { _syncRetryPending = false; syncInFlight = false; doSync(); }, delay);
       return;
     }
     // Auto-retry transient errors up to 3 times with exponential backoff (5s, 15s, 45s).
@@ -3175,7 +3191,8 @@ async function doSync() {
       const delay = 5000 * Math.pow(3, _syncRetryCount - 1);
       console.warn(`[sync] retrying in ${delay/1000}s (attempt ${_syncRetryCount}/3)`);
       updateSyncBadge("syncing");
-      setTimeout(() => { syncInFlight = false; doSync(); }, delay);
+      _syncRetryPending = true;
+      setTimeout(() => { _syncRetryPending = false; syncInFlight = false; doSync(); }, delay);
       return;
     }
     // invalid-argument means Firestore rejected the document itself (over 1 MB, or an
@@ -3199,9 +3216,10 @@ async function doSync() {
             : ` — local ${kb.toFixed(0)} KB, no nested arrays; merged doc with remote may be over 1 MB`;
       } catch (_) {}
     }
-    updateSyncBadge("error", `${code}${chunk}${why}`);
+    if (why) _lastSyncError += why;
+    updateSyncBadge("error", _lastSyncError);
     // After all retries exhausted, show a hard-to-miss warning banner
-    showSyncWarningBanner(`${code}${chunk}${why}`);
+    showSyncWarningBanner(_lastSyncError);
   } finally {
     syncInFlight = false;
   }
@@ -3740,8 +3758,11 @@ async function autoPullOnStart() {
     // Keep retrying in the background instead so the user's changes survive.
     if (hasPending()) {
       console.warn("Sync flush failed — skipping Firestore pull to preserve local changes.");
-      updateSyncBadge("error", "Changes not saved yet — check your connection. Retrying…");
-      showSyncWarningBanner();
+      // A backoff retry is already queued (transient error) — don't cry wolf with the red
+      // banner yet; doSync raises it itself if the retries run out.
+      if (_syncRetryPending || syncInFlight) { updateSyncBadge("syncing"); _pullPendingAfterFlush = true; return; }
+      updateSyncBadge("error", _lastSyncError || "Changes not saved yet — check your connection. Retrying…");
+      showSyncWarningBanner(_lastSyncError || "no error recorded — sync may still be running");
       _pullPendingAfterFlush = true; // doSync() will run the deferred pull once the retry succeeds
       queueSync();
       return;
