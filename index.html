@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261201-255 -->
+<!-- CB_BUILD:20261201-274 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261201-255";
+  var BUILD = "20261201-274";
   (function() {
     function checkFresh() {
       try {
@@ -3882,10 +3882,11 @@ function isMobileDevice() {
 // stock, so ops stock = last count + purchases − waste − sales since that count.
 const _cp = { sales: null, maadiId: null, locIds: {}, at: 0, loading: null, ver: 0, recipes: null, catalog: null, catalogStarted: false, catalogLoading: null };
 // Counterpoint ingredient name → ops inventory item name, where the two systems call the same thing differently
-// Coffee type 1 = Sunrise Coffee, coffee type 2 = Core Coffee (Counterpoint may use either naming).
+// Coffee type 1 = Sunrise Coffee, coffee type 2 = Core Coffee, coffee type 3 = Ethiopian Guji Hambela (Ritual, from 2026-12-01) (Counterpoint may use either naming).
 const CP_ING_ALIAS = { chocolatesauce: "Dark Chocolate Sauce",
   sunrisecoffee: "Coffee type1", coffeetype1sunrisecoffee: "Coffee type1", coffeetype1: "Coffee type1",
-  corecoffee: "coffee type2", coffeetype2corecoffee: "coffee type2", coffeetype2: "coffee type2" };
+  corecoffee: "coffee type2", coffeetype2corecoffee: "coffee type2", coffeetype2: "coffee type2",
+  gujihambela: "Coffee type3", ethiopiangujihambela: "Coffee type3", ethiopiagujihambela: "Coffee type3", coffeetype3gujihambela: "Coffee type3", coffeetype3ethiopiangujihambela: "Coffee type3" };
 const VAT_RATE = 1.14;   // Counterpoint prices are ex-VAT; the ops menu is VAT-inclusive
 let _cpUsageMemo = null;
 const _cpNrm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -8762,7 +8763,7 @@ const FOODICS_MENU_ALIAS = {
 // f:true = Haïdi stated this price herself (Matcha 3,400 LE/kg before tax = 3,876 after, from Dr Baby): it beats older purchases, but not a newer one.
 const INV_PRICE_REF = { asof: "2026-11-18T12:00:00Z", items: {
   "ING-COFFEE-TYPE-1": { c: 0.895, s: "Ritual" }, "ING-COFFEE-TYPE-2": { c: 0.86, s: "Ritual" },
-  "ING-COFFEE-TYPE-3": { c: 1.6, s: "Cairo Coffee Collective" }, "ING-TURKISH-COFFEE": { c: 0.5, s: "al-bahnawi" },
+  "ING-COFFEE-TYPE-3": { c: 1.6, s: "Ritual" }, "ING-TURKISH-COFFEE": { c: 0.5, s: "al-bahnawi" },
   "ING-DECAF-COFFEE": { c: 1.45, s: "MOONLIGHT" },
   "ING-FULL-CREAM-MILK": { c: 0.055, s: "Dina Farms" },
   "ING-OAT-MILK": { c: 0.18, s: "QUANTA" }, "ING-COCONUT-MILK": { c: 0.18, s: "QUANTA" }, "ING-ALOMD-MILK": { c: 0.18, s: "QUANTA" },
@@ -9106,7 +9107,7 @@ routes.items_list = function (u) {
 
   const wrap = el("div", {});
   wrap.appendChild(header(T("Inventory Items","أصناف المخزون"), T("Add, edit or remove items tracked in stock.","إضافة أو تعديل أو حذف الأصناف المتابعة في المخزون.")));
-  wrap.appendChild(el("div", { class: "muted", style: { fontSize: "12px", marginBottom: "10px" } }, "☕ " + T("Coffee type 1 = Sunrise Coffee · Coffee type 2 = Core Coffee","قهوة نوع 1 = صن رايز كوفي · قهوة نوع 2 = كور كوفي")));
+  wrap.appendChild(el("div", { class: "muted", style: { fontSize: "12px", marginBottom: "10px" } }, "☕ " + T("Coffee type 1 = Sunrise Coffee · Coffee type 2 = Core Coffee · Coffee type 3 = Ethiopian Guji Hambela (Ritual)","قهوة نوع 1 = صن رايز كوفي · قهوة نوع 2 = كور كوفي · قهوة نوع 3 = إثيوبيا جوجي هامبيلا (ريتشوال)")));
 
   if (canEdit) {
     const addBtn = el("button", { class: "btn secondary", style: { marginBottom: "12px" } }, "➕ Add item");
@@ -23037,8 +23038,8 @@ routes.handbook = function (u) {
     const sec1Title = el("div", { style: { fontWeight: "700", fontSize: "13px", marginBottom: "8px", color: "var(--ink)" } },
       isAr ? "مواصفات استخلاص الإسبريسو" : "Espresso Extraction Profiles");
     const sec1Sub = el("div", { style: { fontSize: "12px", color: "var(--ink-dim)", marginBottom: "10px" } },
-      isAr ? "جميع المشروبات المعتمدة على الإسبريسو في كوفي بيتس تستخدم أحد ملفين للاستخلاص. ارجع دائمًا للوصفة للتأكد من النوع. نوع 1 = صن رايز كوفي · نوع 2 = كور كوفي."
-           : "All espresso-based drinks at Coffee Beats use one of two extraction profiles. Always refer to the recipe for which type to use. Coffee Type 1 = Sunrise Coffee · Coffee Type 2 = Core Coffee.");
+      isAr ? "جميع المشروبات المعتمدة على الإسبريسو في كوفي بيتس تستخدم أحد ملفين للاستخلاص. ارجع دائمًا للوصفة للتأكد من النوع. نوع 1 = صن رايز كوفي · نوع 2 = كور كوفي · نوع 3 (V60) = إثيوبيا جوجي هامبيلا."
+           : "All espresso-based drinks at Coffee Beats use one of two extraction profiles. Always refer to the recipe for which type to use. Coffee Type 1 = Sunrise Coffee · Coffee Type 2 = Core Coffee · Coffee Type 3 (V60) = Ethiopian Guji Hambela.");
     refBody.appendChild(sec1Title);
     refBody.appendChild(sec1Sub);
 
@@ -23046,8 +23047,8 @@ routes.handbook = function (u) {
     const tdStyle = { padding: "7px 10px", fontSize: "12px", verticalAlign: "top", borderBottom: "1px solid var(--border)" };
 
     const espHeaders = isAr
-      ? ["المعامل", "نوع 1 (صن رايز كوفي)", "نوع 2 (كور كوفي)", "نوع 3 (V60)", "كورتادو", "ملاحظات"]
-      : ["Parameter", "Coffee Type 1 (Sunrise Coffee)", "Coffee Type 2 (Core Coffee)", "Coffee Type 3 (V60)", "Cortado", "Notes"];
+      ? ["المعامل", "نوع 1 (صن رايز كوفي)", "نوع 2 (كور كوفي)", "نوع 3 (V60 · جوجي هامبيلا)", "كورتادو", "ملاحظات"]
+      : ["Parameter", "Coffee Type 1 (Sunrise Coffee)", "Coffee Type 2 (Core Coffee)", "Coffee Type 3 (V60 · Guji Hambela)", "Cortado", "Notes"];
 
     const espRows = isAr ? [
       ["الجرعة", "18 غ", "18 غ", "18 غ", "18 غ (نوع 1)\nنوع 2 — فريق الكورتادو", "استخدم دائمًا ميزان دقيق\nزن الناتج\nadjust grind if off"],
@@ -23260,7 +23261,7 @@ routes.handbook = function (u) {
 
         // ── Coffee notes banner (optional) ──
         if (recipe.coffee_notes) {
-          const banner = el("div", { style: { background: "#f5e6d3", padding: "7px 14px", fontSize: "12px", color: "#3b2314", borderBottom: "1px solid var(--border)", fontStyle: "italic" } }, "☕ " + recipe.coffee_notes + (/Coffee Type [12]\b|نوع [12]/.test(recipe.coffee_notes) ? (lang === "ar" ? "  (نوع 1 = صن رايز كوفي · نوع 2 = كور كوفي)" : "  (Type 1 = Sunrise Coffee · Type 2 = Core Coffee)") : ""));
+          const banner = el("div", { style: { background: "#f5e6d3", padding: "7px 14px", fontSize: "12px", color: "#3b2314", borderBottom: "1px solid var(--border)", fontStyle: "italic" } }, "☕ " + recipe.coffee_notes + (/Coffee Type [12]\b|نوع [12]/.test(recipe.coffee_notes) ? (lang === "ar" ? "  (نوع 1 = صن رايز كوفي · نوع 2 = كور كوفي)" : "  (Type 1 = Sunrise Coffee · Type 2 = Core Coffee)") : /Coffee Type 3\b|Type 3 grind|نوع 3/.test(recipe.coffee_notes) ? (lang === "ar" ? "  (نوع 3 = إثيوبيا جوجي هامبيلا)" : "  (Type 3 = Ethiopian Guji Hambela)") : ""));
           card.appendChild(banner);
         }
 
