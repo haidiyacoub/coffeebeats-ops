@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261201-274 -->
+<!-- CB_BUILD:20261201-278 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261201-274";
+  var BUILD = "20261201-278";
   (function() {
     function checkFresh() {
       try {
@@ -3882,11 +3882,12 @@ function isMobileDevice() {
 // stock, so ops stock = last count + purchases − waste − sales since that count.
 const _cp = { sales: null, maadiId: null, locIds: {}, at: 0, loading: null, ver: 0, recipes: null, catalog: null, catalogStarted: false, catalogLoading: null };
 // Counterpoint ingredient name → ops inventory item name, where the two systems call the same thing differently
-// Coffee type 1 = Sunrise Coffee, coffee type 2 = Core Coffee, coffee type 3 = Ethiopian Guji Hambela (Ritual, from 2026-12-01) (Counterpoint may use either naming).
+// Coffee type 1 = Sunrise Coffee, coffee type 2 = Core Coffee, coffee type 3 = Ethiopian Guji Hambela (Ritual, from 2026-12-01), coffee type 4 = Colombian (from 2026-12-01) (Counterpoint may use either naming).
 const CP_ING_ALIAS = { chocolatesauce: "Dark Chocolate Sauce",
   sunrisecoffee: "Coffee type1", coffeetype1sunrisecoffee: "Coffee type1", coffeetype1: "Coffee type1",
   corecoffee: "coffee type2", coffeetype2corecoffee: "coffee type2", coffeetype2: "coffee type2",
-  gujihambela: "Coffee type3", ethiopiangujihambela: "Coffee type3", ethiopiagujihambela: "Coffee type3", coffeetype3gujihambela: "Coffee type3", coffeetype3ethiopiangujihambela: "Coffee type3" };
+  gujihambela: "Coffee type3", ethiopiangujihambela: "Coffee type3", ethiopiagujihambela: "Coffee type3", coffeetype3gujihambela: "Coffee type3", coffeetype3ethiopiangujihambela: "Coffee type3",
+  coffeetype4: "Coffee Type 4", colombian: "Coffee Type 4", colombiancoffee: "Coffee Type 4", coffeetype4colombian: "Coffee Type 4" };
 const VAT_RATE = 1.14;   // Counterpoint prices are ex-VAT; the ops menu is VAT-inclusive
 let _cpUsageMemo = null;
 const _cpNrm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -4239,6 +4240,7 @@ async function cpPushPurchases() {
     await loadCpSales();   // fills _cp.locIds
     cbStockSetpoints(u);
     await cbSyrupRenames(u);
+    await cbCoffeeType4(u);
     const tok = await firebase.auth().currentUser.getIdToken();
     const send = async (sku, loc, delta, key) => {
       const res = await fetch(COUNTERPOINT_WORKER + "/push", { method: "POST",
@@ -4309,6 +4311,29 @@ function cbStockSetpoints(u) {
     changed = true;
   }
   if (changed) saveState();
+}
+
+// Haïdi, 2026-12-01: Coffee Type 4 = Colombian single origin, 1,250 LE/kg (Type 3 = Ethiopian Guji Hambela, Ritual,
+// 1,600 LE/kg). Counterpoint ingredient ING-COFFEE-TYPE-4 was created the same day. Adds the ops inventory item once (owner
+// session, after the Firestore pull) and locks it so a stale device can't drop it. Price comes from INV_PRICE_REF.
+const CB_COFFEE_T4_KEY = "coffee_type_4_20261201";
+async function cbCoffeeType4(u) {
+  if (!u || u.role !== "owner" || !_pulledThisSession) return;
+  state.stock_setpoints_done = state.stock_setpoints_done || {};
+  if (state.stock_setpoints_done[CB_COFFEE_T4_KEY]) return;
+  const TS = new Date().toISOString();
+  let it = (state.items || []).find(i => i.cp_sku === "ING-COFFEE-TYPE-4" || /^coffee type ?4$/i.test(String(i.name || "").trim()));
+  if (!it) {
+    it = { id: "inv_coffee_type_4", name: "Coffee Type 4", unit: "g", category: "coffee-beans", cp_sku: "ING-COFFEE-TYPE-4",
+           active: true, added_by: u.name, added_at: TS, last_edited_at: TS };
+    state.items.push(it);
+  } else Object.assign(it, { name: "Coffee Type 4", unit: "g", category: "coffee-beans", cp_sku: "ING-COFFEE-TYPE-4", active: true, last_edited_at: TS });
+  try {
+    await db.collection("state").doc("item_lock").set({ items: { [it.id]: { name: "Coffee Type 4", unit: "g", category: "coffee-beans", cp_sku: "ING-COFFEE-TYPE-4" } } }, { merge: true });
+  } catch (e) { console.warn("cbCoffeeType4: lock failed (item still added)", e); }
+  state.stock_setpoints_done[CB_COFFEE_T4_KEY] = TS;
+  saveState();
+  console.log("[cbCoffeeType4] done", it.id);
 }
 
 // Haïdi, 2026-11-30: salted caramel is a SYRUP (1 L Brix bottle, counted in ml) — "Salted Caramel Syrup", extra "Extra Salted
@@ -8763,7 +8788,7 @@ const FOODICS_MENU_ALIAS = {
 // f:true = Haïdi stated this price herself (Matcha 3,400 LE/kg before tax = 3,876 after, from Dr Baby): it beats older purchases, but not a newer one.
 const INV_PRICE_REF = { asof: "2026-11-18T12:00:00Z", items: {
   "ING-COFFEE-TYPE-1": { c: 0.895, s: "Ritual" }, "ING-COFFEE-TYPE-2": { c: 0.86, s: "Ritual" },
-  "ING-COFFEE-TYPE-3": { c: 1.6, s: "Ritual" }, "ING-TURKISH-COFFEE": { c: 0.5, s: "al-bahnawi" },
+  "ING-COFFEE-TYPE-3": { c: 1.6, s: "Ritual" }, "ING-COFFEE-TYPE-4": { c: 1.25 }, "ING-TURKISH-COFFEE": { c: 0.5, s: "al-bahnawi" },
   "ING-DECAF-COFFEE": { c: 1.45, s: "MOONLIGHT" },
   "ING-FULL-CREAM-MILK": { c: 0.055, s: "Dina Farms" },
   "ING-OAT-MILK": { c: 0.18, s: "QUANTA" }, "ING-COCONUT-MILK": { c: 0.18, s: "QUANTA" }, "ING-ALOMD-MILK": { c: 0.18, s: "QUANTA" },
@@ -9107,7 +9132,7 @@ routes.items_list = function (u) {
 
   const wrap = el("div", {});
   wrap.appendChild(header(T("Inventory Items","أصناف المخزون"), T("Add, edit or remove items tracked in stock.","إضافة أو تعديل أو حذف الأصناف المتابعة في المخزون.")));
-  wrap.appendChild(el("div", { class: "muted", style: { fontSize: "12px", marginBottom: "10px" } }, "☕ " + T("Coffee type 1 = Sunrise Coffee · Coffee type 2 = Core Coffee · Coffee type 3 = Ethiopian Guji Hambela (Ritual)","قهوة نوع 1 = صن رايز كوفي · قهوة نوع 2 = كور كوفي · قهوة نوع 3 = إثيوبيا جوجي هامبيلا (ريتشوال)")));
+  wrap.appendChild(el("div", { class: "muted", style: { fontSize: "12px", marginBottom: "10px" } }, "☕ " + T("Coffee type 1 = Sunrise Coffee · Coffee type 2 = Core Coffee · Coffee type 3 = Ethiopian Guji Hambela (Ritual, single origin) · Coffee type 4 = Colombian (single origin)","قهوة نوع 1 = صن رايز كوفي · قهوة نوع 2 = كور كوفي · قهوة نوع 3 = إثيوبيا جوجي هامبيلا (ريتشوال، سينجل أوريجن) · قهوة نوع 4 = كولومبي (سينجل أوريجن)")));
 
   if (canEdit) {
     const addBtn = el("button", { class: "btn secondary", style: { marginBottom: "12px" } }, "➕ Add item");
@@ -22678,6 +22703,197 @@ Object.assign(HB_AR.steps, {
   "Swirl to chill, pour over fresh ice. Serve with lid.": "حرّك الإبريق بشكل دائري ليبرد، ثم اسكبه على ثلج جديد. قدّمه بغطاء.",
 });
 
+// 2026-12-01: Hario Switch + Siphon brew-method recipes (The Artist), from the Barista Study Guide.
+// Coffee Type 3 = Ethiopian Guji Hambela (Ritual, 1,600 LE/kg) · Coffee Type 4 = Colombian (1,250 LE/kg). Both single origin.
+function handbookBrewMethodRecipes() {
+  return [
+ {
+  "id": "hb_brew_switch_immersion",
+  "category": "Signature Drinks",
+  "name": "The Artist — Hario Switch Immersion (Colombian)",
+  "size": "12 oz",
+  "time": "5 min",
+  "coffee_notes": "Coffee Type 4 (Colombian) · Hario Switch, valve closed · 93–95°C · Brew Ratio 1:15 · ~3:00",
+  "ingredients": [
+   "Coffee Type 4 (Colombian): 15 g, medium grind (one step coarser than V60)",
+   "Hot water: 225 g (93–95°C)",
+   "V60 paper filter (size 02): 1"
+  ],
+  "steps": [
+   "Place the filter and rinse with hot water with the valve open; discard the water.",
+   "Close the valve. Put the Switch on the cup on the scale and tare.",
+   "Pour all 225 g of water first, then add the coffee.",
+   "Stir gently 3–4 times until all the coffee is wet; start the timer.",
+   "Steep until 2:00.",
+   "Stir once lightly or swirl so floating coffee sinks.",
+   "Open the valve: drawdown 45–60 sec, finish around 3:00.",
+   "Swirl the cup, taste, serve with lid.",
+   "With Ethiopian (Type 3): 90–92°C and steep only until 1:30."
+  ]
+ },
+ {
+  "id": "hb_brew_switch_drip",
+  "category": "Signature Drinks",
+  "name": "The Artist — Hario Switch Drip (Ethiopian)",
+  "size": "12 oz",
+  "time": "5 min",
+  "coffee_notes": "Coffee Type 3 (Ethiopian) · Hario Switch, valve open · 90–92°C · Brew Ratio 1:16 · 2:45–3:15",
+  "ingredients": [
+   "Coffee Type 3 (Ethiopian): 15 g, medium-fine grind (like table salt)",
+   "Hot water: 240 g (90–92°C; 93–95°C if Colombian)",
+   "V60 paper filter (size 02): 1"
+  ],
+  "steps": [
+   "Rinse the filter with the valve open; discard. Add coffee and tare.",
+   "Make a small well in the centre of the bed.",
+   "Bloom: 45 g in circles, start timer, wait until 0:45.",
+   "0:45–1:15: pour to 140 g in slow circles, centre outward, not on the filter wall.",
+   "From 1:30: pour to 240 g.",
+   "Gentle swirl to level the bed.",
+   "Drawdown ends 2:45–3:15 with a flat bed. Serve with lid.",
+   "Under 2:30 and sour = grind finer. Over 3:30 and bitter = grind coarser."
+  ]
+ },
+ {
+  "id": "hb_brew_switch_hybrid_a",
+  "category": "Signature Drinks",
+  "name": "The Artist — Hario Switch Hybrid, 2 temperatures (Ethiopian)",
+  "size": "12 oz",
+  "time": "5 min",
+  "coffee_notes": "Coffee Type 3 (Ethiopian) · Switch drip then immersion · 90°C + 70°C · Brew Ratio 1:14 · ~3:00",
+  "ingredients": [
+   "Coffee Type 3 (Ethiopian): 20 g, medium-coarse grind",
+   "Hot water 90°C: 120 g",
+   "Water 70°C: 160 g (mix hot + room-temperature water to 70°C)",
+   "V60 paper filter (size 02): 1"
+  ],
+  "steps": [
+   "Rinse the filter with the valve open. Add coffee and tare.",
+   "Valve open: pour 60 g of 90°C water, start timer (bloom).",
+   "At 0:30: another 60 g of 90°C water (total 120 g).",
+   "At 1:15: close the valve, pour 160 g of 70°C water (total 280 g).",
+   "At 1:45: open the valve.",
+   "Finishes around 3:00. Serve with lid."
+  ]
+ },
+ {
+  "id": "hb_brew_switch_hybrid_b",
+  "category": "Signature Drinks",
+  "name": "The Artist — Hario Switch Hybrid, immersion then drip (Colombian)",
+  "size": "12 oz",
+  "time": "5 min",
+  "coffee_notes": "Coffee Type 4 (Colombian) · Switch immersion then drip · 93–95°C · Brew Ratio 1:16 · 2:45–3:00",
+  "ingredients": [
+   "Coffee Type 4 (Colombian): 15 g, medium-fine grind",
+   "Hot water: 240 g (93–95°C)",
+   "V60 paper filter (size 02): 1"
+  ],
+  "steps": [
+   "Rinse the filter with the valve open; discard. Add coffee and tare.",
+   "Close the valve, pour 50 g to bloom, stir lightly, start timer.",
+   "At 0:45: open the valve, pour to 150 g in slow circles.",
+   "At 1:20: pour to 240 g.",
+   "Finishes 2:45–3:00. Serve with lid."
+  ]
+ },
+ {
+  "id": "hb_brew_siphon",
+  "category": "Signature Drinks",
+  "name": "The Artist — Siphon (Colombian)",
+  "size": "12 oz",
+  "time": "8 min",
+  "coffee_notes": "Coffee Type 4 (Colombian; Ethiopian for show) · Siphon · 90–94°C · Brew Ratio 1:15 · 2:00–2:30",
+  "ingredients": [
+   "Coffee Type 4 (Colombian): 20 g, medium-fine grind (a little finer than V60)",
+   "Hot water: 300 g",
+   "Cloth filter: soaked (boil 5 min if new)"
+  ],
+  "steps": [
+   "SAFETY: dry the lower bulb outside before heating; never heat it empty; hold by the handle only.",
+   "Fit the soaked filter in the upper chamber, hook the chain, centre it.",
+   "Fill the lower bulb with 300 g hot water; dry the outside.",
+   "Heat; rest the upper chamber at an angle without sealing.",
+   "When bubbles rise from the chain, seal the upper chamber gently; water rises.",
+   "Lower the heat; check 90–94°C in the upper chamber.",
+   "Add coffee, start timer, push it down with the paddle 4–5 times.",
+   "Steep 1:00–1:15 (Colombian) or 0:45–1:00 (Ethiopian).",
+   "Remove the heat, 3–4 gentle circular stirs; drawdown 30–45 sec, grounds form a dome.",
+   "Remove the upper chamber with a gentle wiggle; pour into a preheated cup. Serve with lid.",
+   "Filter care: rinse with water only, no soap; store in water in the fridge; never let it dry."
+  ]
+ }
+];
+}
+Object.assign(HB_AR.names, {
+ "the artist — hario switch immersion (colombian)": "ذا آرتيست — هاريو سويتش نقع (كولومبي)",
+ "the artist — hario switch drip (ethiopian)": "ذا آرتيست — هاريو سويتش تقطير (إثيوبي)",
+ "the artist — hario switch hybrid, 2 temperatures (ethiopian)": "ذا آرتيست — هاريو سويتش هايبرد بحرارتين (إثيوبي)",
+ "the artist — hario switch hybrid, immersion then drip (colombian)": "ذا آرتيست — هاريو سويتش هايبرد نقع ثم تقطير (كولومبي)",
+ "the artist — siphon (colombian)": "ذا آرتيست — سايفون (كولومبي)"
+});
+Object.assign(HB_AR.notes, {
+ "Coffee Type 4 (Colombian) · Hario Switch, valve closed · 93–95°C · Brew Ratio 1:15 · ~3:00": "قهوة نوع 4 (كولومبي) · هاريو سويتش والصمام مقفول · 93–95°م · نسبة 1:15 · حوالي 3:00",
+ "Coffee Type 3 (Ethiopian) · Hario Switch, valve open · 90–92°C · Brew Ratio 1:16 · 2:45–3:15": "قهوة نوع 3 (إثيوبي) · هاريو سويتش والصمام مفتوح · 90–92°م · نسبة 1:16 · 2:45–3:15",
+ "Coffee Type 3 (Ethiopian) · Switch drip then immersion · 90°C + 70°C · Brew Ratio 1:14 · ~3:00": "قهوة نوع 3 (إثيوبي) · سويتش تقطير ثم نقع · 90°م + 70°م · نسبة 1:14 · حوالي 3:00",
+ "Coffee Type 4 (Colombian) · Switch immersion then drip · 93–95°C · Brew Ratio 1:16 · 2:45–3:00": "قهوة نوع 4 (كولومبي) · سويتش نقع ثم تقطير · 93–95°م · نسبة 1:16 · 2:45–3:00",
+ "Coffee Type 4 (Colombian; Ethiopian for show) · Siphon · 90–94°C · Brew Ratio 1:15 · 2:00–2:30": "قهوة نوع 4 (كولومبي؛ أو إثيوبي للعرض) · سايفون · 90–94°م · نسبة 1:15 · 2:00–2:30"
+});
+Object.assign(HB_AR.ings, {
+ "coffee type 4 (colombian): 15 g, medium grind (one step coarser than v60)": "قهوة نوع 4 (كولومبي): 15 جم، طحنة متوسطة (أخشن سنة من الـ V60)",
+ "hot water: 225 g (93–95°c)": "مية سخنة: 225 جم (93–95°م)",
+ "v60 paper filter (size 02): 1": "فلتر V60 ورق (مقاس 02): 1",
+ "coffee type 3 (ethiopian): 15 g, medium-fine grind (like table salt)": "قهوة نوع 3 (إثيوبي): 15 جم، طحنة متوسطة-ناعمة (زي ملح الطعام)",
+ "hot water: 240 g (90–92°c; 93–95°c if colombian)": "مية سخنة: 240 جم (90–92°م؛ 93–95°م لو كولومبي)",
+ "coffee type 3 (ethiopian): 20 g, medium-coarse grind": "قهوة نوع 3 (إثيوبي): 20 جم، طحنة متوسطة-خشنة",
+ "hot water 90°c: 120 g": "مية 90°م: 120 جم",
+ "water 70°c: 160 g (mix hot + room-temperature water to 70°c)": "مية 70°م: 160 جم (اخلط مية سخنة بمية عادية لحد 70°م)",
+ "coffee type 4 (colombian): 15 g, medium-fine grind": "قهوة نوع 4 (كولومبي): 15 جم، طحنة متوسطة-ناعمة",
+ "hot water: 240 g (93–95°c)": "مية سخنة: 240 جم (93–95°م)",
+ "coffee type 4 (colombian): 20 g, medium-fine grind (a little finer than v60)": "قهوة نوع 4 (كولومبي): 20 جم، طحنة متوسطة-ناعمة (أنعم شوية من الـ V60)",
+ "hot water: 300 g": "مية سخنة: 300 جم",
+ "cloth filter: soaked (boil 5 min if new)": "فلتر قماش: منقوع في مية (اغليه 5 دقايق لو جديد)"
+});
+Object.assign(HB_AR.steps, {
+ "Place the filter and rinse with hot water with the valve open; discard the water.": "حط الفلتر واشطفه بمية سخنة والصمام مفتوح، وارمي المية.",
+ "Close the valve. Put the Switch on the cup on the scale and tare.": "اقفل الصمام. حط الـ Switch على الكوباية فوق الميزان واعمل تارة.",
+ "Pour all 225 g of water first, then add the coffee.": "صبّ كل المية (225 جم) الأول، وبعدين حط البن.",
+ "Stir gently 3–4 times until all the coffee is wet; start the timer.": "قلّب بالراحة 3–4 مرات لحد ما كل البن يتبل، وشغّل التايمر.",
+ "Steep until 2:00.": "سيبه ينقع لحد 2:00.",
+ "Stir once lightly or swirl so floating coffee sinks.": "قلّب مرة خفيفة أو لِف الـ Switch لفة صغيرة عشان البن الطافي ينزل.",
+ "Open the valve: drawdown 45–60 sec, finish around 3:00.": "افتح الصمام: التقطير 45–60 ثانية، والتحضيرة تخلص حوالي 3:00.",
+ "Swirl the cup, taste, serve with lid.": "قلّب الكوباية ودوقها، وقدّمها بغطا.",
+ "With Ethiopian (Type 3): 90–92°C and steep only until 1:30.": "لو بالإثيوبي (نوع 3): 90–92°م وقصّر النقع لـ 1:30.",
+ "Rinse the filter with the valve open; discard. Add coffee and tare.": "اشطف الفلتر والصمام مفتوح وارمي المية. حط البن واعمل تارة.",
+ "Make a small well in the centre of the bed.": "اعمل حفرة صغيرة في نص البن.",
+ "Bloom: 45 g in circles, start timer, wait until 0:45.": "التبليل: 45 جم في دواير، شغّل التايمر، واستنى لحد 0:45.",
+ "0:45–1:15: pour to 140 g in slow circles, centre outward, not on the filter wall.": "من 0:45 لـ 1:15: وصّل لـ 140 جم في دواير بطيئة من النص لبرّه، من غير ما تلمس حيطة الفلتر.",
+ "From 1:30: pour to 240 g.": "من 1:30: وصّل لـ 240 جم.",
+ "Gentle swirl to level the bed.": "لِف الـ Switch لفة خفيفة عشان سطح البن يتساوى.",
+ "Drawdown ends 2:45–3:15 with a flat bed. Serve with lid.": "التقطير يخلص بين 2:45 و 3:15 وسطح البن مستوي. قدّمها بغطا.",
+ "Under 2:30 and sour = grind finer. Over 3:30 and bitter = grind coarser.": "أقل من 2:30 والطعم حامض = اطحن أنعم. أكتر من 3:30 والطعم مُرّ = اطحن أخشن.",
+ "Rinse the filter with the valve open. Add coffee and tare.": "اشطف الفلتر والصمام مفتوح. حط البن واعمل تارة.",
+ "Valve open: pour 60 g of 90°C water, start timer (bloom).": "الصمام مفتوح: صبّ 60 جم مية 90°م وشغّل التايمر.",
+ "At 0:30: another 60 g of 90°C water (total 120 g).": "عند 0:30: 60 جم كمان مية 90°م (المجموع 120 جم).",
+ "At 1:15: close the valve, pour 160 g of 70°C water (total 280 g).": "عند 1:15: اقفل الصمام وصبّ 160 جم مية 70°م (المجموع 280 جم).",
+ "At 1:45: open the valve.": "عند 1:45: افتح الصمام.",
+ "Finishes around 3:00. Serve with lid.": "التحضيرة تخلص حوالي 3:00. قدّمها بغطا.",
+ "Close the valve, pour 50 g to bloom, stir lightly, start timer.": "اقفل الصمام، صبّ 50 جم للتبليل وقلّب خفيف، وشغّل التايمر.",
+ "At 0:45: open the valve, pour to 150 g in slow circles.": "عند 0:45: افتح الصمام وصبّ لحد 150 جم في دواير بطيئة.",
+ "At 1:20: pour to 240 g.": "عند 1:20: صبّ لحد 240 جم.",
+ "Finishes 2:45–3:00. Serve with lid.": "التحضيرة تخلص 2:45–3:00. قدّمها بغطا.",
+ "SAFETY: dry the lower bulb outside before heating; never heat it empty; hold by the handle only.": "سلامة: نشّف الكورة اللي تحت من برّه قبل التسخين، متسخنهاش فاضية أبداً، وامسك من الإيد بس.",
+ "Fit the soaked filter in the upper chamber, hook the chain, centre it.": "ثبّت الفلتر المنقوع في الكورة اللي فوق، واشبك السلسلة، واتأكد إنه في النص.",
+ "Fill the lower bulb with 300 g hot water; dry the outside.": "املا الكورة اللي تحت بـ 300 جم مية سخنة ونشّفها من برّه.",
+ "Heat; rest the upper chamber at an angle without sealing.": "شغّل الحرارة وحط الكورة اللي فوق مايلة من غير ما تقفلها.",
+ "When bubbles rise from the chain, seal the upper chamber gently; water rises.": "أول ما الفقاقيع تطلع من السلسلة، اقفل الكورة اللي فوق بالراحة والمية هتطلع لفوق.",
+ "Lower the heat; check 90–94°C in the upper chamber.": "وطّي النار وقيس الحرارة فوق: 90–94°م.",
+ "Add coffee, start timer, push it down with the paddle 4–5 times.": "حط البن وشغّل التايمر، وغطّس البن بالمقلّب 4–5 مرات.",
+ "Steep 1:00–1:15 (Colombian) or 0:45–1:00 (Ethiopian).": "سيبه ينقع 1:00–1:15 (كولومبي) أو 0:45–1:00 (إثيوبي).",
+ "Remove the heat, 3–4 gentle circular stirs; drawdown 30–45 sec, grounds form a dome.": "شيل النار وقلّب 3–4 لفات خفيفة؛ القهوة تنزل في 30–45 ثانية والبن يعمل قبة.",
+ "Remove the upper chamber with a gentle wiggle; pour into a preheated cup. Serve with lid.": "فك الكورة اللي فوق بهزّة خفيفة، وصبّ في كوباية متسخّنة. قدّمها بغطا.",
+ "Filter care: rinse with water only, no soap; store in water in the fridge; never let it dry.": "الفلتر: اشطفه بمية بس من غير صابون، وخزّنه في مية في التلاجة، ومتسيبوش ينشف."
+});
+
 function hbArValue(v) {
   return String(v)
     .replace(/(\d)\s*ml\b/g, "$1 مل").replace(/(\d)\s*g\b/g, "$1 جم")
@@ -22828,6 +23044,16 @@ routes.handbook = function (u) {
     const _add = handbookExcelFillRecipes().filter(r => /^hb_xl_x_(vanilla|hazelnut)_syrup$/.test(r.id) && !_ids.has(r.id) && !_names.has(_norm(r.name)));
     if (_add.length) state.handbook_recipes.push(..._add);
     state._hb_syrup_addons_v1 = true;
+    saveState();
+  }
+  // 2026-12-01: Hario Switch + Siphon recipe cards (matched by id or name, never overwrites).
+  if (!state._hb_brew_methods_v1 && _pulledThisSession) {
+    const _norm = n => String(n || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+    const _ids = new Set(state.handbook_recipes.map(r => r.id));
+    const _names = new Set(state.handbook_recipes.map(r => _norm(r.name)));
+    const _add = handbookBrewMethodRecipes().filter(r => !_ids.has(r.id) && !_names.has(_norm(r.name)));
+    if (_add.length) state.handbook_recipes.push(..._add.map(r => ({ ...r, last_edited_at: new Date().toISOString() })));
+    state._hb_brew_methods_v1 = true;
     saveState();
   }
   // 2026-11-30: Extra SeaSalt Vanilla recipe card (same rule).
@@ -23038,8 +23264,8 @@ routes.handbook = function (u) {
     const sec1Title = el("div", { style: { fontWeight: "700", fontSize: "13px", marginBottom: "8px", color: "var(--ink)" } },
       isAr ? "مواصفات استخلاص الإسبريسو" : "Espresso Extraction Profiles");
     const sec1Sub = el("div", { style: { fontSize: "12px", color: "var(--ink-dim)", marginBottom: "10px" } },
-      isAr ? "جميع المشروبات المعتمدة على الإسبريسو في كوفي بيتس تستخدم أحد ملفين للاستخلاص. ارجع دائمًا للوصفة للتأكد من النوع. نوع 1 = صن رايز كوفي · نوع 2 = كور كوفي · نوع 3 (V60) = إثيوبيا جوجي هامبيلا."
-           : "All espresso-based drinks at Coffee Beats use one of two extraction profiles. Always refer to the recipe for which type to use. Coffee Type 1 = Sunrise Coffee · Coffee Type 2 = Core Coffee · Coffee Type 3 (V60) = Ethiopian Guji Hambela.");
+      isAr ? "جميع المشروبات المعتمدة على الإسبريسو في كوفي بيتس تستخدم أحد ملفين للاستخلاص. ارجع دائمًا للوصفة للتأكد من النوع. نوع 1 = صن رايز كوفي · نوع 2 = كور كوفي · نوع 3 (V60) = إثيوبيا جوجي هامبيلا · نوع 4 = كولومبي (للهاريو سويتش والسايفون). الاتنين سينجل أوريجن."
+           : "All espresso-based drinks at Coffee Beats use one of two extraction profiles. Always refer to the recipe for which type to use. Coffee Type 1 = Sunrise Coffee · Coffee Type 2 = Core Coffee · Coffee Type 3 (V60) = Ethiopian Guji Hambela · Coffee Type 4 = Colombian (Hario Switch, Siphon). Both single origin.");
     refBody.appendChild(sec1Title);
     refBody.appendChild(sec1Sub);
 
