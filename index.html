@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261202-267 -->
+<!-- CB_BUILD:20261202-276 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261202-267";
+  var BUILD = "20261202-276";
   (function() {
     function checkFresh() {
       try {
@@ -17669,6 +17669,36 @@ routes.roster = function (u) {
     saveState();
   }
 
+  // Events day pay: default = external's daily rate, or staff salary/30 + 7%. The roster entry can carry its own `pay`.
+  function eventsDefaultPay(user, dateStr) {
+    if (!user) return 0;
+    if (user._external || String(user.id).startsWith("ext_")) {
+      const x = (state.external_baristas || []).find(b => "ext_" + b.id === user.id);
+      return Math.round((x ? x.daily_rate : user._daily_rate) || 0);
+    }
+    const salary = getSalaryForMonth(user.id, dateStr.slice(0, 7));
+    return Math.round((salary / 30) + (salary * 0.07));
+  }
+  // Re-writes the events_bonus overtime row for this date+shift from the roster entry (pay override or default).
+  function syncEventsBonus(dateStr, shift, branchLabel) {
+    state.overtime_logs = (state.overtime_logs || []).filter(x => !(x.kind === "events_bonus" && x.date === dateStr && x.shift === shift));
+    const e = state.rosters.find(r => r.week_of === weekOf && r.branch === "events" && r.shift === shift && r.day === ROSTER_DAYS[new Date(dateStr + "T12:00:00").getDay()]);
+    if (!e) return 0;
+    const isExt = String(e.user_id).startsWith("ext_");
+    const user = { id: e.user_id, name: e.user_name, _external: isExt };
+    const pay = (e.pay !== undefined && e.pay !== null && e.pay !== "") ? Number(e.pay) : eventsDefaultPay(user, dateStr);
+    if (!(pay > 0)) return 0;
+    const sb = stamp();
+    state.overtime_logs.push({
+      id: uuid(), user_id: e.user_id, user_name: e.user_name,
+      date: dateStr, month: dateStr.slice(0, 7),
+      hours: 0, amount: pay, kind: "events_bonus", shift,
+      note: `🎪 Events bonus — ${branchLabel || state.events_location_name || "Coffee Beats Events"}${isExt ? " (outsourced)" : ""}`,
+      approved: true, by: sb.by, by_name: sb.by_name, at: sb.at,
+    });
+    return pay;
+  }
+
   // ── Coffee Beats Events — Google Calendar API v3 ────────────
   let calEvents = []; // [{ date: "YYYY-MM-DD", summary: string, startHour: number }]
   let calStatus = "idle";
@@ -17804,18 +17834,24 @@ routes.roster = function (u) {
       if (dayDateStr >= OX_SCHEDULE_FROM) _rosterBranches.push("ox");
       _rosterBranches.push("events");
       for (const branch of _rosterBranches) {
-        let branchLabel, shiftsForBranch;
+        let branchLabel, shiftsForBranch, calEvLabel = "";
         if (branch === "events") {
           if (calStatus === "loading") {
             card.appendChild(el("div", { class: "muted small", style: { textTransform:"uppercase", letterSpacing:"1px", marginTop: "8px", marginBottom: "4px" } }, T("🎪 Coffee Beats Events","🎪 فعاليات Coffee Beats")));
             card.appendChild(el("div", { class: "muted small", style: { marginLeft: "4px", fontStyle: "italic" } }, T("⏳ Loading calendar…","⏳ جارِ تحميل التقويم…")));
             continue;
           }
-          const calEv = calEvents.find(e => e.date === dayDateStr) || null;
+          let calEv = calEvents.find(e => e.date === dayDateStr) || null;
+          if (!calEv) {
+            // Events added as Special dates (branch = events) also get a roster row
+            const sd = daySpecialDates.find(e => e.branch === "events");
+            if (sd) calEv = { date: dayDateStr, summary: sd.title, startHour: 0 };
+          }
           if (!calEv) continue; // no event this day — skip events row
           const evNightStart = parseInt(((state.branch_opening_times.events || {}).night || "16:00").split(":")[0], 10);
           const calShift = calEv.startHour >= evNightStart ? "night" : "morning";
           branchLabel = `🎪 ${calEv.summary}`;
+          calEvLabel = calEv.summary;
           shiftsForBranch = [calShift];
         } else {
           branchLabel = branch === "ox" ? "OX" : T(branch[0].toUpperCase() + branch.slice(1), branchLabelAr(branch));
@@ -17968,36 +18004,12 @@ routes.roster = function (u) {
               setRosterEntry(branch, shift, day, user, slot);
               // ── Events bonus automation ───────────────────────────
               if (branch === "events") {
-                state.overtime_logs = state.overtime_logs || [];
-                // Remove any previous events_bonus for this date+shift
-                state.overtime_logs = state.overtime_logs.filter(x =>
-                  !(x.kind === "events_bonus" && x.date === dayDateStr && x.shift === shift)
-                );
-                if (user) {
-                  let bonus = 0;
-                  if (user._external) {
-                    // External barista: bonus = their daily rate (no monthly salary formula)
-                    bonus = user._daily_rate || 0;
-                  } else {
-                    const salary = getSalaryForMonth(user.id, dayDateStr.slice(0, 7));
-                    bonus = Math.round((salary / 30) + (salary * 0.07));
-                  }
-                  if (bonus > 0) {
-                    const sb = stamp();
-                    state.overtime_logs.push({
-                      id: uuid(), user_id: user.id, user_name: user.name,
-                      date: dayDateStr, month: dayDateStr.slice(0, 7),
-                      hours: 0, amount: bonus, kind: "events_bonus", shift,
-                      note: `🎪 Events bonus — ${state.events_location_name || "Coffee Beats Events"}${user._external ? " (outsourced)" : ""}`,
-                      approved: true,
-                      by: sb.by, by_name: sb.by_name, at: sb.at,
-                    });
-                    saveState();
-                    toast(T(`${rosterDayLabel(day)} · ${branchLabel} · ${shiftLabel} → ${user.name} (+${bonus} L.E. events bonus 🎪${user._external ? " · outsourced" : ""})`, `${rosterDayLabel(day)} · ${branchLabel} · ${shiftLabel} → ${user.name} (+${bonus} جنيه مكافأة فعالية 🎪${user._external ? " · خارجي" : ""})`));
-                    return;
-                  }
-                }
-                saveState();
+                const ne = rosterEntry(branch, shift, day, slot);
+                if (ne) delete ne.pay; // new person → default pay until overridden
+                const bonus = syncEventsBonus(dayDateStr, shift, calEvLabel);
+                saveState(); draw();
+                if (user && bonus > 0) toast(T(`${rosterDayLabel(day)} · ${branchLabel} → ${user.name} (+${bonus} L.E. 🎪${user._external ? " · outsourced" : ""})`, `${rosterDayLabel(day)} · ${branchLabel} → ${user.name} (+${bonus} جنيه 🎪${user._external ? " · خارجي" : ""})`));
+                return;
               }
               // ── Double-shift overtime: NOT logged now ────────────
               // OT is only calculated once the roster week is over (see settleDoubleShiftOT),
@@ -18008,6 +18020,39 @@ routes.roster = function (u) {
               toast(T(`${rosterDayLabel(day)} · ${branchLabel} · ${shiftLabel} → ${user ? user.name : "empty"}`, `${rosterDayLabel(day)} · ${branchLabel} · ${shiftLabel} → ${user ? user.name : "فارغ"}`));
             });
             const cellWrap = el("div", { class: "v" }, [sel]);
+            if (branch === "events") {
+              const curUser = entry ? { id: entry.user_id, name: entry.user_name, _external: String(entry.user_id).startsWith("ext_") } : null;
+              const defPay = curUser ? eventsDefaultPay(curUser, dayDateStr) : 0;
+              const payBox = el("div", { style: { display: "flex", gap: "6px", alignItems: "center", flexWrap: "wrap", marginTop: "6px" } });
+              if (entry) {
+                const payInp = el("input", { type: "number", min: "0", step: "1", style: { maxWidth: "90px" }, value: String(entry.pay != null ? entry.pay : defPay) });
+                payInp.addEventListener("change", () => {
+                  const v = Number(payInp.value);
+                  entry.pay = isFinite(v) && v >= 0 ? v : defPay;
+                  const st = stamp(); entry.by = st.by; entry.by_name = st.by_name; entry.at = st.at;
+                  syncEventsBonus(dayDateStr, shift, calEvLabel);
+                  saveState(); toast(T(`Pay for ${entry.user_name} on ${dayDateStr}: ${entry.pay} L.E.`, `أجر ${entry.user_name} يوم ${dayDateStr}: ${entry.pay} جنيه`));
+                });
+                payBox.appendChild(el("label", { class: "muted small", style: { display: "inline-flex", alignItems: "center", gap: "5px" } }, [T("💰 Pay for this day (L.E.)", "💰 الأجر لهذا اليوم (جنيه)"), payInp]));
+              }
+              payBox.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 10px", fontSize: "12px", textTransform: "none", letterSpacing: "0" }, onClick: () => {
+                const nm = (prompt(T("External barista name:", "اسم البريستا الخارجي:")) || "").trim();
+                if (!nm) return;
+                const pr = Number(prompt(T(`Pay for ${nm} on ${dayDateStr} (L.E.):`, `أجر ${nm} يوم ${dayDateStr} (جنيه):`), "0"));
+                if (!isFinite(pr) || pr < 0) { toast(T("Invalid pay", "أجر غير صالح"), "error"); return; }
+                state.external_baristas = state.external_baristas || [];
+                let xb = state.external_baristas.find(b => (b.name || "").toLowerCase() === nm.toLowerCase());
+                if (!xb) { xb = { id: uuid(), name: nm, daily_rate: pr, notes: "", active: true }; state.external_baristas.push(xb); }
+                else if (xb.active === false) xb.active = true;
+                setRosterEntry(branch, shift, day, { id: "ext_" + xb.id, name: xb.name }, slot);
+                const ne = rosterEntry(branch, shift, day, slot);
+                if (ne) ne.pay = pr;
+                syncEventsBonus(dayDateStr, shift, calEvLabel);
+                saveState(); draw();
+                toast(T(`${xb.name} added for ${dayDateStr} · ${pr} L.E.`, `تمت إضافة ${xb.name} ليوم ${dayDateStr} · ${pr} جنيه`));
+              } }, T("➕ External barista", "➕ بريستا خارجي")));
+              cellWrap.appendChild(payBox);
+            }
             if (assignedOnLeave) {
               cellWrap.appendChild(el("div", { style: { fontSize: "11px", color: "var(--bad)", marginTop: "3px" } },
                 T("⚠ On approved leave — please reassign","⚠ في إجازة معتمدة — يرجى إعادة التعيين")));
@@ -25504,7 +25549,7 @@ routes.app_guide = function (u) {
       en_steps: [
         "Tap <strong>Weekly Schedule</strong> to see your shifts for the week.",
         "The schedule shows three tabs: <strong>Maadi</strong>, <strong>OX</strong>, and <strong>Coffee Beats Events</strong> — side by side, day by day.",
-        "The <strong>Events tab</strong> pulls live from the Coffee Beats Events Google Calendar. Only days with events appear. An events shift earns an automatic <strong>events bonus</strong> added to your overtime.",
+        "The <strong>Events tab</strong> pulls live from the Coffee Beats Events Google Calendar. Only days with events appear. An events shift earns an automatic <strong>events bonus</strong> added to your overtime. Events from Special Dates also get a row under the roster: pick a barista, edit their <strong>pay for that day</strong>, or tap <strong>➕ External barista</strong> to add an outside barista with a day rate.",
         "You can see who's working the morning and night shifts each day.",
         "Owners can add <strong>Special Dates & Events</strong> directly in the schedule page — these appear as badges on day cards and signal high-demand days.",
         "If you see an error in your schedule, contact the head barista or owner.",
@@ -25512,7 +25557,7 @@ routes.app_guide = function (u) {
       ar_steps: [
         "اضغط على <strong>الجدول الأسبوعي</strong> لمعرفة شيفتاتك خلال الأسبوع.",
         "الجدول يُظهر ثلاثة تبويبات: <strong>المعادي</strong>، <strong>OX</strong>، و<strong>Coffee Beats Events</strong> — جنباً إلى جنب، يوماً بيوم.",
-        "تبويب <strong>الفعاليات</strong> يسحب البيانات مباشرةً من تقويم Google الخاص بالفعاليات. تظهر فقط أيام الفعاليات. تُضيف شيفت الفعاليات <strong>بونص تلقائي</strong> إلى الأوفر تايم.",
+        "تبويب <strong>الفعاليات</strong> يسحب البيانات مباشرةً من تقويم Google الخاص بالفعاليات. تظهر فقط أيام الفعاليات. تُضيف شيفت الفعاليات <strong>بونص تلقائي</strong> إلى الأوفر تايم. الفعاليات المضافة كتواريخ خاصة تظهر أيضاً تحت الجدول: اختر باريستا وعدّل <strong>أجره لهذا اليوم</strong>، أو اضغط <strong>➕ بريستا خارجي</strong> لإضافة باريستا من الخارج بأجر يومي.",
         "يمكنك رؤية من يعمل في الشيفت الصباحي والليلي كل يوم.",
         "يمكن للملاك إضافة <strong>تواريخ ومناسبات خاصة</strong> مباشرةً من صفحة الجدول — تظهر كشارات على بطاقات الأيام لتنبيه الفريق بأيام الطلب المرتفع.",
         "إذا لاحظت خطأ في جدولك، تواصل مع رئيس البريستا أو المالك.",
