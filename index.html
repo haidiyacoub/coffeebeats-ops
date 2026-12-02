@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261201-861 -->
+<!-- CB_BUILD:20261202-739 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261201-861";
+  var BUILD = "20261202-739";
   (function() {
     function checkFresh() {
       try {
@@ -3023,6 +3023,7 @@ async function doSync() {
     // Detect any records deleted locally since the last sync and tombstone them, so the
     // merge below strips them instead of letting another device resurrect them.
     _collectDeletions();
+    const _anyChunkDirty = Object.entries(STATE_CHUNKS).some(([c, k]) => _chunkChanged(c, k));
     const writes = Object.entries(STATE_CHUNKS).map(([chunk, keys]) => {
       // menu_data is merged (not overwritten) to protect item costs — see _menuMergeDoc.
       // Always run the merge (not gated on _chunkChanged): it also collapses duplicate
@@ -3142,6 +3143,8 @@ async function doSync() {
     // succeeded. This is very likely why that banner kept reappearing even once the
     // actual Firestore-side chunk-size issues were fixed. Mirrors saveState().
     LocalCache.set(state);
+    // Tell every other device something changed (one tiny doc, covers ALL chunks + shards).
+    if (batchSize > 0 || _anyChunkDirty) _bumpSyncPulse();
     if (pendingWrites === 0) {
       updateSyncBadge("synced");
       // The very first pull-on-start was skipped because this flush initially failed.
@@ -3400,6 +3403,9 @@ async function pullFromFirestore() {
   try {
     const chunkNames = Object.keys(STATE_CHUNKS);
 
+    // Read the sync pulse BEFORE the chunks: a change landing mid-pull then still differs
+    // from what we record, so the next check pulls again instead of missing it.
+    const _pulseSigAtPull = await _readPulseSig();
     // Fetch regular chunks + the sales shard index in parallel
     const [docs, salesIndexDoc] = await Promise.all([
       Promise.all(chunkNames.map(c => db.collection("state").doc(c).get())),
@@ -3511,6 +3517,8 @@ async function pullFromFirestore() {
     for (const key of ["sales","order_items","orders","shift_closes","cleaning_logs","signin_stamps","snapshots"]) _snapshotShard(key);
     _firstSync = false;
     _pulledThisSession = true;
+    if (_pulseSigAtPull !== null) _pulseSeen = _pulseSigAtPull;
+    startSyncPulseWatcher();
     doSync(); // push back any migration fixes (also writes new shard format if migrating)
     startReviewsListener();
     startSalesSyncListener();
@@ -3631,6 +3639,80 @@ function startHrSyncListener() {
       pullFromFirestore().then(r => { if (r.ok) { updateSyncBadge("synced"); render(); } });
     }, err => console.warn("[sync] hr listener error", err));
   } catch (e) { console.warn("[sync] could not start hr listener", e); }
+}
+
+// ===== SYNC PULSE — the catch-all "another device changed something" signal =====
+// The per-chunk live listeners above each watch ONE doc and compare a signature of it. That
+// design had holes that left devices stale for good: chunks with no listener at all (menu,
+// recipes, media, inv_engine*, training, tombstones, admin_trash, audit); sales_index never
+// changing when rows are added to an existing month; a failed pull after the signature was
+// already recorded (change lost until the next full reopen); a listener stream that dies
+// silently on a phone/tablet and is never restarted. Every successful doSync() now bumps
+// ONE tiny doc, state/sync_pulse, under this device's own key (merge-set, so two devices
+// never overwrite each other's marker). Every device watches that doc (live listener) AND
+// polls it from the server on a timer + on focus/online, and pulls whenever any OTHER
+// device's marker differs from the one we last pulled against. A failed pull leaves the
+// marker unrecorded, so the next tick simply retries — nothing can be lost.
+let _pulseSeen = null, _pulseUnsub = null, _pulsePulling = false, _pulseAgain = false, _pulseTimer = null;
+function _pulseSigOf(data) {
+  const dev = (data && data.devices) || {};
+  return JSON.stringify(Object.keys(dev).filter(k => k !== deviceId).sort().map(k => [k, dev[k]]));
+}
+async function _readPulseSig() {
+  try {
+    const snap = await db.collection("state").doc("sync_pulse").get({ source: "server" });
+    return snap.exists ? _pulseSigOf(snap.data()) : _pulseSigOf({});
+  } catch (e) { return null; }
+}
+function _bumpSyncPulse() {
+  try {
+    db.collection("state").doc("sync_pulse")
+      .set({ devices: { [deviceId]: now() + "|" + Math.random().toString(36).slice(2, 8) } }, { merge: true })
+      .catch(err => console.warn("[sync] pulse bump failed", err));
+  } catch (e) { console.warn("[sync] pulse bump failed", e); }
+}
+async function _pulseCheck(sig, reason) {
+  if (sig === null || sig === _pulseSeen || _pulseSeen === null) return;
+  if (!state._auth) return;
+  if (hasPending()) { _pullPendingAfterFlush = true; return; }   // push local edits first
+  if (_pulsePulling) { _pulseAgain = true; return; }
+  _pulsePulling = true;
+  try {
+    console.log(`[sync] ${reason} — another device changed data, pulling`);
+    updateSyncBadge("syncing");
+    const r = await pullFromFirestore();          // pull records the new pulse on success
+    if (r.ok) { updateSyncBadge("synced"); if (!_formInProgress()) render(); }
+    else { console.warn("[sync] pulse pull failed, will retry", r.err); updateSyncBadge("error", "Could not refresh from other devices — retrying…"); }
+  } finally {
+    _pulsePulling = false;
+    if (_pulseAgain) { _pulseAgain = false; _pulsePoll("follow-up"); }
+  }
+}
+async function _pulsePoll(reason) {
+  if (!state._auth) return;
+  const sig = await _readPulseSig();
+  if (_pulseSeen === null) { _pulseSeen = sig; return; }   // first read failed earlier — baseline now
+  await _pulseCheck(sig, reason);
+}
+function startSyncPulseWatcher() {
+  if (!_pulseTimer) {
+    _pulseTimer = setInterval(() => { if (document.visibilityState !== "hidden") _pulsePoll("periodic check"); }, 30_000);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") _pulsePoll("app visible"); });
+    window.addEventListener("focus", () => _pulsePoll("window focus"));
+    window.addEventListener("online", () => _pulsePoll("back online"));
+  }
+  if (_pulseUnsub) return;
+  try {
+    _pulseUnsub = db.collection("state").doc("sync_pulse").onSnapshot(snap => {
+      if (snap.metadata && snap.metadata.hasPendingWrites) return;
+      _pulseCheck(snap.exists ? _pulseSigOf(snap.data()) : _pulseSigOf({}), "live pulse");
+    }, err => {
+      console.warn("[sync] pulse listener error — restarting in 15s", err);
+      try { _pulseUnsub && _pulseUnsub(); } catch (_) {}
+      _pulseUnsub = null;
+      setTimeout(startSyncPulseWatcher, 15_000);
+    });
+  } catch (e) { console.warn("[sync] could not start pulse listener", e); _pulseUnsub = null; }
 }
 
 // Generic live-listener factory — watches a single Firestore doc and auto-pulls
