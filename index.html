@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261202-334 -->
+<!-- CB_BUILD:20261202-339 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261202-334";
+  var BUILD = "20261202-339";
   (function() {
     function checkFresh() {
       try {
@@ -17279,7 +17279,7 @@ routes.roster = function (u) {
 
   // ── Google Calendars ────────────────────────────────────────
   const GCAL_TABS = [
-    { key: "coffee_beats", label: "☕ Coffee Beats",  icon: "☕", color: "#6c47ff",
+    { key: "coffee_beats", label: "☕ Coffee Beats Maadi",  icon: "☕", color: "#6c47ff",
       calId: "c_9c43cd233c530c1250d2f79aa877c199cf7a9cfe5052338569ab91431927b7e6@group.calendar.google.com",
       src: "https://calendar.google.com/calendar/embed?src=c_9c43cd233c530c1250d2f79aa877c199cf7a9cfe5052338569ab91431927b7e6%40group.calendar.google.com&ctz=Africa%2FCairo" },
     { key: "events",        label: "🎪 CB Events",     icon: "🎪", color: "#e11d48",
@@ -17299,7 +17299,7 @@ routes.roster = function (u) {
     el("span", { style: { fontSize: "18px" } }, "📆"),
     el("div", {}, [
       el("div", { style: { fontWeight: "700", fontSize: "14px" } }, "Live Calendars"),
-      el("div", { class: "muted small" }, "Coffee Beats · CB Events"),
+      el("div", { class: "muted small" }, "Coffee Beats Maadi · CB Events"),
     ]),
   ]);
 
