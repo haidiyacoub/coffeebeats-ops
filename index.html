@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261202-339 -->
+<!-- CB_BUILD:20261202-343 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261202-339";
+  var BUILD = "20261202-343";
   (function() {
     function checkFresh() {
       try {
@@ -17153,7 +17153,7 @@ async function fetchGCalAgenda(calId, isoFrom, isoTo) {
   tMax.setDate(tMax.getDate() + 1);
   const tMaxStr = tMax.toISOString().slice(0,10) + "T00:00:00+02:00";
   const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(calId)}/events`
-    + `?key=${encodeURIComponent(apiKey)}&singleEvents=true&orderBy=startTime&maxResults=50`
+    + `?key=${encodeURIComponent(apiKey)}&singleEvents=true&orderBy=startTime&maxResults=250`
     + `&timeMin=${encodeURIComponent(isoFrom + "T00:00:00+02:00")}`
     + `&timeMax=${encodeURIComponent(tMaxStr)}`;
   const ctrl = new AbortController();
@@ -17169,6 +17169,8 @@ async function fetchGCalAgenda(calId, isoFrom, isoTo) {
     summary: item.summary || "(untitled)",
     allDay: !!item.start.date,
     startHour: item.start.dateTime ? calApiHour(item.start.dateTime) : null,
+    endDate: item.end ? (item.end.date || (item.end.dateTime ? calItemDate({ start: { dateTime: item.end.dateTime } }) : "")) : "",
+    endHour: item.end && item.end.dateTime ? calApiHour(item.end.dateTime) : null,
     location: item.location || "",
   })).filter(e => e.date);
 }
@@ -17328,6 +17330,112 @@ routes.roster = function (u) {
     style: { fontSize: "12px", color: "var(--text-muted, #888)" },
   }, "Open full calendar ↗");
 
+  // ── Week grid (Google-Calendar style): 7 day columns × hour rows ──
+  let gcWeek = sundayOf(localISODate(new Date()));
+  function gcDayAdd(iso, n) { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return localISODate(d); }
+  const GC_HOUR_PX = 44;
+  function gcRenderWeek(events, tab) {
+    const days = Array.from({ length: 7 }, (_, i) => gcDayAdd(gcWeek, i));
+    const todayIso = localISODate(new Date());
+    // split events per day
+    const timed = days.map(() => []);
+    const allDay = days.map(() => []);
+    for (const ev of events) {
+      if (ev.allDay) {
+        const last = ev.endDate && ev.endDate > ev.date ? gcDayAdd(ev.endDate, -1) : ev.date; // all-day end is exclusive
+        days.forEach((d, i) => { if (d >= ev.date && d <= last) allDay[i].push(ev); });
+      } else {
+        days.forEach((d, i) => {
+          if (d < ev.date || (ev.endDate && d > ev.endDate)) return;
+          const st = d === ev.date ? ev.startHour : 0;
+          let en = (!ev.endDate || d === ev.endDate) ? (ev.endHour != null ? ev.endHour : st + 1) : 24;
+          if (en <= st) en = Math.min(24, st + 1);
+          if (d === ev.date && ev.endDate && ev.endDate > ev.date) en = 24;
+          timed[i].push({ ev, st, en });
+        });
+      }
+    }
+    // visible hour range
+    let h0 = 8, h1 = 22;
+    for (const col of timed) for (const t of col) { h0 = Math.min(h0, Math.floor(t.st)); h1 = Math.max(h1, Math.ceil(t.en)); }
+    h1 = Math.min(24, h1);
+    const totalH = (h1 - h0) * GC_HOUR_PX;
+
+    const root = el("div", {});
+    // nav
+    const nav = el("div", { style: { display: "flex", alignItems: "center", gap: "8px", padding: "10px 12px", flexWrap: "wrap" } });
+    const go = (n) => { gcWeek = n === 0 ? sundayOf(localISODate(new Date())) : gcDayAdd(gcWeek, n); switchGcTab(activeGcTab); };
+    nav.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 12px", fontSize: "13px" }, onClick: () => go(0) }, T("Today", "اليوم")));
+    nav.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 10px", fontSize: "15px" }, onClick: () => go(-7) }, "‹"));
+    nav.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 10px", fontSize: "15px" }, onClick: () => go(7) }, "›"));
+    nav.appendChild(el("div", { style: { fontWeight: "700", fontSize: "14px" } }, `${days[0]} → ${days[6]}`));
+    nav.appendChild(el("div", { style: { marginLeft: "auto" } }, [gcOpenLink(tab)]));
+    root.appendChild(nav);
+
+    const scroller = el("div", { style: { overflowX: "auto", borderTop: "1px solid var(--border)" } });
+    const grid = el("div", { style: { minWidth: "680px" } });
+    const COLS = "46px repeat(7, minmax(0, 1fr))";
+    // header row: weekday + date
+    const hdr = el("div", { style: { display: "grid", gridTemplateColumns: COLS, borderBottom: "1px solid var(--border)" } });
+    hdr.appendChild(el("div", {}));
+    days.forEach((d, i) => {
+      const isToday = d === todayIso;
+      const dt = new Date(d + "T12:00:00");
+      hdr.appendChild(el("div", { style: { textAlign: "center", padding: "6px 2px", borderLeft: "1px solid var(--border)" } }, [
+        el("div", { class: "muted small", style: { textTransform: "uppercase", fontSize: "11px", letterSpacing: "1px" } }, dt.toLocaleDateString("en-GB", { weekday: "short" })),
+        el("div", { style: isToday ? { display: "inline-block", minWidth: "26px", lineHeight: "26px", borderRadius: "13px", background: tab.color, color: "#fff", fontWeight: "700" } : { fontWeight: "600", lineHeight: "26px" } }, String(dt.getDate())),
+      ]));
+    });
+    grid.appendChild(hdr);
+    // all-day row
+    if (allDay.some(a => a.length)) {
+      const ad = el("div", { style: { display: "grid", gridTemplateColumns: COLS, borderBottom: "1px solid var(--border)" } });
+      ad.appendChild(el("div", { class: "muted small", style: { fontSize: "10px", padding: "4px 2px", textAlign: "right" } }, T("all-day", "طوال اليوم")));
+      allDay.forEach(list => {
+        const c = el("div", { style: { borderLeft: "1px solid var(--border)", padding: "2px", minHeight: "24px" } });
+        list.forEach(ev => c.appendChild(el("div", { title: ev.summary, style: { background: tab.color, color: "#fff", borderRadius: "4px", fontSize: "11px", padding: "1px 5px", marginBottom: "2px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, ev.summary)));
+        ad.appendChild(c);
+      });
+      grid.appendChild(ad);
+    }
+    // time grid
+    const tg = el("div", { style: { display: "grid", gridTemplateColumns: COLS, position: "relative" } });
+    const axis = el("div", { style: { position: "relative", height: totalH + "px" } });
+    for (let h = h0; h < h1; h++) {
+      axis.appendChild(el("div", { class: "muted small", style: { position: "absolute", top: ((h - h0) * GC_HOUR_PX - 7) + "px", right: "4px", fontSize: "10px" } }, h === h0 ? "" : fmtHourLabel(h).replace(":00", "")));
+    }
+    tg.appendChild(axis);
+    days.forEach((d, i) => {
+      const col = el("div", { style: { position: "relative", height: totalH + "px", borderLeft: "1px solid var(--border)", background: d === todayIso ? "rgba(108,71,255,0.04)" : "" } });
+      for (let h = h0; h < h1; h++) {
+        col.appendChild(el("div", { style: { position: "absolute", left: "0", right: "0", top: ((h - h0) * GC_HOUR_PX) + "px", borderTop: "1px solid var(--border)", opacity: "0.6" } }));
+      }
+      // lane layout for overlaps
+      const items = timed[i].slice().sort((x, y) => x.st - y.st || y.en - x.en);
+      const lanesEnd = [];
+      for (const t of items) {
+        let l = lanesEnd.findIndex(e => e <= t.st);
+        if (l < 0) { l = lanesEnd.length; lanesEnd.push(0); }
+        lanesEnd[l] = t.en; t.lane = l;
+      }
+      const nl = Math.max(1, lanesEnd.length);
+      for (const t of items) {
+        const top = (t.st - h0) * GC_HOUR_PX, height = Math.max(20, (t.en - t.st) * GC_HOUR_PX - 2);
+        col.appendChild(el("div", { title: `${t.ev.summary} · ${fmtHourLabel(t.st)}–${fmtHourLabel(t.en % 24)}${t.ev.location ? " · " + t.ev.location : ""}`,
+          style: { position: "absolute", top: top + "px", height: height + "px", left: `calc(${(t.lane / nl) * 100}% + 1px)`, width: `calc(${100 / nl}% - 3px)`, background: tab.color, color: "#fff", borderRadius: "5px", padding: "2px 4px", fontSize: "11px", lineHeight: "1.25", overflow: "hidden", boxSizing: "border-box" } }, [
+          el("div", { style: { fontWeight: "700" } }, t.ev.summary),
+          el("div", { style: { opacity: "0.9", fontSize: "10px" } }, `${fmtHourLabel(t.st)}–${fmtHourLabel(t.en % 24)}`),
+        ]));
+      }
+      tg.appendChild(col);
+    });
+    grid.appendChild(tg);
+    scroller.appendChild(grid);
+    root.appendChild(scroller);
+    if (!events.length) root.appendChild(el("div", { class: "muted small", style: { padding: "10px 16px" } }, T("No events this week.", "لا توجد فعاليات هذا الأسبوع.")));
+    return root;
+  }
+
   // Sequence guard: if the user switches tabs again before a slower fetch resolves,
   // the stale response must not overwrite the newer tab's content.
   let gcLoadSeq = 0;
@@ -17354,33 +17462,13 @@ routes.roster = function (u) {
       return;
     }
 
-    const fromIso = localISODate(new Date());
-    const toDate = new Date(); toDate.setDate(toDate.getDate() + 60);
+    const fromIso = gcWeek;
+    const toIso = gcDayAdd(gcWeek, 6);
     try {
-      const events = await fetchGCalAgenda(tab.calId, fromIso, localISODate(toDate));
-      if (reqId !== gcLoadSeq) return; // superseded by a later tab switch
+      const events = await fetchGCalAgenda(tab.calId, fromIso, toIso);
+      if (reqId !== gcLoadSeq) return; // superseded by a later tab switch / week change
       gcIframeSlot.innerHTML = "";
-      if (!events.length) {
-        gcIframeSlot.appendChild(el("div", { class: "muted small", style: { padding: "16px" } }, [
-          "No events in the next 60 days. ", gcOpenLink(tab),
-        ]));
-        return;
-      }
-      const list = el("div", { style: { maxHeight: "420px", overflowY: "auto" } });
-      for (const ev of events) {
-        list.appendChild(el("div", { class: "kv", style: { alignItems: "center", padding: "10px 16px" } }, [
-          el("div", { class: "k" }, [
-            el("div", { style: { fontWeight: "600" } }, ev.summary),
-            ev.location ? el("div", { class: "muted small" }, ev.location) : null,
-          ]),
-          el("div", { class: "v muted small", style: { textAlign: "right" } }, [
-            el("div", {}, ev.date),
-            el("div", {}, ev.allDay ? "All day" : fmtHourLabel(ev.startHour)),
-          ]),
-        ]));
-      }
-      gcIframeSlot.appendChild(list);
-      gcIframeSlot.appendChild(el("div", { style: { padding: "10px 16px", borderTop: "1px solid var(--border)" } }, [gcOpenLink(tab)]));
+      gcIframeSlot.appendChild(gcRenderWeek(events, tab));
     } catch (e) {
       if (reqId !== gcLoadSeq) return;
       gcIframeSlot.innerHTML = "";
