@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261202-276 -->
+<!-- CB_BUILD:20261202-287 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261202-276";
+  var BUILD = "20261202-287";
   (function() {
     function checkFresh() {
       try {
@@ -5895,14 +5895,14 @@ function bankLedgerRows() {
     .map(r => { run += Number(r.amount) || 0; return { ...r, amount: Number(r.amount) || 0, running_balance: run }; });
 }
 
-// ----- petty cash monthly budget & 60/40 auto-split -----
+// ----- petty cash monthly budget & auto-split (default now 100% Maadi) -----
 // Estimated monthly petty cash across both branches (default 20,000 EGP) and the
-// Zawya share of any auto-split top-up (default 60% Zawya / 40% Maadi). Both are
+// OX/Zawya share of any auto-split top-up (default 0% → 100% Maadi since 2026-12-02; Zawya closed). Both are
 // editable in Settings → "Petty cash monthly budget & split".
 function pettyCashBudget() { return Number(state.settings.petty_cash_monthly_budget) || 20000; }
 function pettyCashZawyaPct() {
   const z = state.settings.petty_cash_zawya_pct;
-  return z == null ? 60 : Math.min(100, Math.max(0, Number(z) || 0));
+  return z == null ? 0 : Math.min(100, Math.max(0, Number(z) || 0));
 }
 function pettyCashSplitPct(branch) {
   const z = pettyCashZawyaPct();
@@ -25895,7 +25895,7 @@ routes.app_guide = function (u) {
       en_steps: [
         "Tap <strong>Petty Cash</strong> to see the cash float kept at Maadi and OX for small day-to-day spending.",
         "Every entry (a purchase paid from petty cash, a top-up, or an expenditure) stores its own <strong>balance after</strong> — the number you see is simply the most recent entry's balance, not a live sum of everything.",
-        "<strong>Owner:</strong> tap <strong>➕ Top-up</strong> on a branch to add cash to that float, or <strong>➕ Top-up (auto-split)</strong> on the combined card to enter one amount that is divided automatically — by default 60% OX / 40% Maadi (editable in Settings, along with the 20,000 EGP monthly estimate). Set <strong>Funded from</strong>: <em>Company bank</em> logs the matching outflow in the Bank Ledger; <em>Paid personally</em> instead adds the amount to “company owes you” on the Bank Ledger screen, to reimburse yourself later.",
+        "<strong>Owner:</strong> tap <strong>➕ Top-up</strong> on a branch to add cash to that float, or <strong>➕ Top-up (auto-split)</strong> on the combined card to enter one amount that is divided automatically — by default 100% Maadi (OX share editable in Settings, along with the 20,000 EGP monthly estimate). Set <strong>Funded from</strong>: <em>Company bank</em> logs the matching outflow in the Bank Ledger; <em>Paid personally</em> instead adds the amount to “company owes you” on the Bank Ledger screen, to reimburse yourself later.",
         "<strong>Head barista:</strong> tap <strong>🧾 Expenditure</strong> to log cash spent from your branch's float that isn't a formal purchase.",
         "<strong>Fresh start every month:</strong> petty cash is meant to begin each month at zero. <strong>On the LAST day of the month</strong> the head barista gets a notification and a red Home banner to deposit ALL the cash in the Maadi drawer (Maadi Deposits) and bank the petty cash, so both are 0 when the new month starts. On the 1st, if cash is left over, the head barista is notified to bank it and a red banner appears with <strong>🏦 Deposit &amp; start fresh</strong> — this moves both floats to the Bank Ledger and resets the month. <strong>🏦 Bank balance</strong> on a single branch card does the same for just that branch.",
         "A red low-cash banner appears automatically once a branch's balance drops below 1,000 EGP.",
@@ -25903,7 +25903,7 @@ routes.app_guide = function (u) {
       ar_steps: [
         "اضغط على <strong>العهدة النثرية</strong> لعرض الكاش المخصص للمعادي وOX للمصاريف اليومية الصغيرة.",
         "كل قيد (مشترى مدفوع من النثرية، تعبئة، أو مصروف) يخزّن <strong>رصيده بعد القيد</strong> — الرقم الذي تراه هو رصيد آخر قيد فقط، وليس مجموعاً حياً لكل شيء.",
-        "<strong>المالك:</strong> اضغط <strong>➕ تعبئة</strong> على فرع لإضافة كاش لعهدته، أو <strong>➕ تعبئة (تقسيم تلقائي)</strong> على البطاقة المجمّعة لإدخال مبلغ واحد يُقسَّم تلقائياً — افتراضياً 60% OX / 40% معادي (قابل للتعديل في الإعدادات مع تقدير 20,000 جنيه الشهري). في الحالتين يُسجَّل قيد سالب مطابق في سجل البنك.",
+        "<strong>المالك:</strong> اضغط <strong>➕ تعبئة</strong> على فرع لإضافة كاش لعهدته، أو <strong>➕ تعبئة (تقسيم تلقائي)</strong> على البطاقة المجمّعة لإدخال مبلغ واحد يُقسَّم تلقائياً — افتراضياً 100% معادي (نسبة OX قابلة للتعديل في الإعدادات مع تقدير 20,000 جنيه الشهري). في الحالتين يُسجَّل قيد سالب مطابق في سجل البنك.",
         "<strong>رئيس البريستا:</strong> اضغط <strong>🧾 مصروف</strong> لتسجيل كاش أُنفق من عهدة فرعك وليس مشترى رسمي.",
         "<strong>بداية جديدة كل شهر:</strong> يُفترض أن تبدأ العهدة كل شهر من الصفر. <strong>في آخر يوم من الشهر</strong> يصل رئيس البريستا إشعار وشريط أحمر في الرئيسية لإيداع كل النقدية في درج المعادي (إيداعات المعادي) وإيداع العهدة في البنك، ليصبح الاثنان صفرًا عند بدء الشهر الجديد. في اليوم الأول، إذا تبقّى كاش، يُنبَّه رئيس البريستا لإيداعه ويظهر شريط أحمر مع <strong>🏦 إيداع وبدء جديد</strong> — ينقل العهدتين إلى سجل البنك ويصفّر الشهر. زر <strong>🏦 إيداع الرصيد</strong> على بطاقة فرع واحد يفعل نفس الشيء لهذا الفرع فقط.",
         "يظهر شريط تحذير أحمر تلقائياً عندما يقل رصيد أي فرع عن 1,000 جنيه.",
