@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261202-318 -->
+<!-- CB_BUILD:20261202-323 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261202-318";
+  var BUILD = "20261202-323";
   (function() {
     function checkFresh() {
       try {
@@ -17603,21 +17603,25 @@ routes.roster = function (u) {
   // Re-writes the events_bonus overtime row for this date+shift from the roster entry (pay override or default).
   function syncEventsBonus(dateStr, shift, branchLabel) {
     state.overtime_logs = (state.overtime_logs || []).filter(x => !(x.kind === "events_bonus" && x.date === dateStr && x.shift === shift));
-    const e = state.rosters.find(r => r.week_of === weekOf && r.branch === "events" && r.shift === shift && r.day === ROSTER_DAYS[new Date(dateStr + "T12:00:00").getDay()]);
-    if (!e) return 0;
-    const isExt = String(e.user_id).startsWith("ext_");
-    const user = { id: e.user_id, name: e.user_name, _external: isExt };
-    const pay = (e.pay !== undefined && e.pay !== null && e.pay !== "") ? Number(e.pay) : eventsDefaultPay(user, dateStr);
-    if (!(pay > 0)) return 0;
-    const sb = stamp();
-    state.overtime_logs.push({
-      id: uuid(), user_id: e.user_id, user_name: e.user_name,
-      date: dateStr, month: dateStr.slice(0, 7),
-      hours: 0, amount: pay, kind: "events_bonus", shift,
-      note: `🎪 Events bonus — ${branchLabel || state.events_location_name || "Coffee Beats Events"}${isExt ? " (outsourced)" : ""}`,
-      approved: true, by: sb.by, by_name: sb.by_name, at: sb.at,
-    });
-    return pay;
+    const dayKey = ROSTER_DAYS[new Date(dateStr + "T12:00:00").getDay()];
+    const entries = state.rosters.filter(r => r.week_of === weekOf && r.branch === "events" && r.shift === shift && r.day === dayKey);
+    let total = 0;
+    for (const e of entries) {
+      const isExt = String(e.user_id).startsWith("ext_");
+      const user = { id: e.user_id, name: e.user_name, _external: isExt };
+      const pay = (e.pay !== undefined && e.pay !== null && e.pay !== "") ? Number(e.pay) : eventsDefaultPay(user, dateStr);
+      if (!(pay > 0)) continue;
+      const sb = stamp();
+      state.overtime_logs.push({
+        id: uuid(), user_id: e.user_id, user_name: e.user_name,
+        date: dateStr, month: dateStr.slice(0, 7),
+        hours: 0, amount: pay, kind: "events_bonus", shift,
+        note: `🎪 Events bonus — ${branchLabel || state.events_location_name || "Coffee Beats Events"}${isExt ? " (outsourced)" : ""}`,
+        approved: true, by: sb.by, by_name: sb.by_name, at: sb.at,
+      });
+      total += pay;
+    }
+    return total;
   }
 
   // ── Coffee Beats Events — Google Calendar API v3 ────────────
@@ -17850,6 +17854,13 @@ routes.roster = function (u) {
         // OX: one morning shift (9:00–18:00) staffed by 2 baristas → two slots.
         const _slotsForBranch = [];
         for (const sh of shiftsForBranch) {
+          if (branch === "events") {
+            // Events: any number of baristas — one row per assigned person plus an empty row to add the next
+            const have = state.rosters.filter(r => r.week_of === weekOf && r.branch === "events" && r.shift === sh && r.day === day).map(r => r.slot || 1).sort((x, y) => x - y);
+            for (const sl of have) _slotsForBranch.push({ shift: sh, slot: sl });
+            _slotsForBranch.push({ shift: sh, slot: (have.length ? have[have.length - 1] : 0) + 1 });
+            continue;
+          }
           if (branch === "ox") { _slotsForBranch.push({ shift: sh, slot: 1 }, { shift: sh, slot: 2 }); }
           else _slotsForBranch.push({ shift: sh, slot: 1 });
         }
@@ -17864,9 +17875,9 @@ routes.roster = function (u) {
             // If the currently-assigned person is on approved leave, show a warning
             const assignedOnLeave = entry && onLeave.includes(entry.user_id);
             const sel = el("select", { style: assignedOnLeave ? { borderColor: "var(--bad)" } : {} });
-            if (branch === "events" && activeExtBaristas.length > 0) {
+            if (branch === "events") {
               // Events shift: show Coffee Beats team and outsourced team in separate groups
-              sel.appendChild(el("option", { value: "" }, T("— empty —","— فارغ —")));
+              sel.appendChild(el("option", { value: "" }, entry ? T("— remove —","— إزالة —") : T("➕ Add barista…","➕ إضافة بريستا…")));
               const cbGroup = document.createElement("optgroup"); cbGroup.label = T("☕ Coffee Beats Team","☕ فريق Coffee Beats");
               for (const s of dayStaff) {
                 const o = el("option", { value: s.id }, s.name);
@@ -17880,7 +17891,7 @@ routes.roster = function (u) {
                 if (entry && entry.user_id === "ext_" + b.id) o.selected = true;
                 extGroup.appendChild(o);
               }
-              sel.appendChild(extGroup);
+              if (activeExtBaristas.length) sel.appendChild(extGroup);
             } else {
               for (const [val, lab] of staffOptions) {
                 const o = el("option", { value: val }, lab);
@@ -17956,7 +17967,19 @@ routes.roster = function (u) {
                 });
                 payBox.appendChild(el("label", { class: "muted small", style: { display: "inline-flex", alignItems: "center", gap: "5px" } }, [T("💰 Pay for this day (L.E.)", "💰 الأجر لهذا اليوم (جنيه)"), payInp]));
               }
-              payBox.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 10px", fontSize: "12px", textTransform: "none", letterSpacing: "0" }, onClick: () => {
+              if (!entry) payBox.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 10px", fontSize: "12px", textTransform: "none", letterSpacing: "0" }, onClick: () => {
+                const taken = new Set(state.rosters.filter(r => r.week_of === weekOf && r.branch === "events" && r.shift === shift && r.day === day).map(r => r.user_id));
+                let n = 0;
+                for (const st of dayStaff) {
+                  if (taken.has(st.id) || rosterConflict(st.id, branch, shift, day, 99)) continue;
+                  const free = Math.max(0, ...state.rosters.filter(r => r.week_of === weekOf && r.branch === "events" && r.shift === shift && r.day === day).map(r => r.slot || 1)) + 1;
+                  setRosterEntry(branch, shift, day, st, free); n++;
+                }
+                syncEventsBonus(dayDateStr, shift, calEvLabel);
+                saveState(); draw();
+                toast(T(`${n} barista(s) added to ${dayDateStr}`, `تمت إضافة ${n} بريستا ليوم ${dayDateStr}`));
+              } }, T("👥 Add all baristas", "👥 إضافة كل البريستا")));
+              if (!entry) payBox.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 10px", fontSize: "12px", textTransform: "none", letterSpacing: "0" }, onClick: () => {
                 const nm = (prompt(T("External barista name:", "اسم البريستا الخارجي:")) || "").trim();
                 if (!nm) return;
                 const pr = Number(prompt(T(`Pay for ${nm} on ${dayDateStr} (L.E.):`, `أجر ${nm} يوم ${dayDateStr} (جنيه):`), "0"));
