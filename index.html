@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261202-217 -->
+<!-- CB_BUILD:20261202-221 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261202-217";
+  var BUILD = "20261202-221";
   (function() {
     function checkFresh() {
       try {
@@ -2073,7 +2073,11 @@ const STATE_CHUNKS = {
   audit: ["edit_log"],
 };
 
+// Bumped on every local edit. pullFromFirestore compares it before/after its (multi-second)
+// fetch so an edit made DURING a pull is never overwritten by the incoming remote snapshot.
+let _localEditSeq = 0;
 function markDirty() {
+  _localEditSeq++;
   pendingWrites++;
   try { localStorage.setItem(SYNC_DIRTY_KEY, String(pendingWrites)); } catch(e) {}
   updateSyncBadge("syncing");
@@ -2446,9 +2450,9 @@ async function _overheadMergeDoc() {
     if (!lo || !lo.id) continue;
     const ro = byId.get(lo.id);
     if (!ro) { byId.set(lo.id, lo); continue; }
-    const lt = lo.at || lo.updated_at || "";
-    const rt = ro.at || ro.updated_at || "";
-    byId.set(lo.id, lt >= rt ? lo : ro);
+    // _recTime = newest stamp. This used `lo.at || lo.updated_at`, i.e. the CREATION time, so an
+    // edited overhead tied with a stale device's copy and whoever pushed next won the tie.
+    byId.set(lo.id, _recTime(lo) >= _recTime(ro) ? lo : ro);
   }
 
   // presets carry updated_at → keep the newer per category; other maps: local wins per
@@ -2498,7 +2502,17 @@ async function _overheadMergeDoc() {
 // original `at`/`updated_at` (creation time), so without this an edited record's merge
 // timestamp looks unchanged — a tie that always favors whichever device pushes next,
 // silently reverting the edit if that device's local copy predates it. See _dmApplyEdit.
-function _recTime(r) { return (r && (r.last_edited_at || r.updated_at || r.at || r.updated || r.ts || r.date)) || ""; }
+// Newest of ALL stamps on the record (not "first present"): a record can carry both a creation
+// `at` and a later `updated_at` / `last_edited_at` set by different code paths, and taking the
+// first one that exists let a stale device's older-but-higher-priority stamp beat a newer edit.
+function _recTime(r) {
+  if (!r) return "";
+  let best = "";
+  for (const v of [r.last_edited_at, r.updated_at, r.at, r.updated, r.ts]) {
+    if (v) { const t = String(v); if (t > best) best = t; }
+  }
+  return best || (r.date ? String(r.date) : "");
+}
 function _isPlainObj(v) { return v && typeof v === "object" && !Array.isArray(v); }
 
 function _mergeArrays(local, rem) {
@@ -2827,6 +2841,7 @@ function addRecordActions(row, { record, arrKey, trashKey, entityLabel, editFiel
           fields: editFields(record),
           onSubmit: (vals) => {
             onEdit(record, vals);
+            record.last_edited_at = now();   // last-edit-wins on cross-device merge
             saveState();
             toast(T(`${entityLabel} updated`, `تم تحديث ${entityLabel}`));
             render();
@@ -2971,7 +2986,7 @@ let _pulledThisSession = false;
 const _lastShardSig = {};
 function _shardSig(key) { return JSON.stringify(state[key]); }
 function _shardChanged(key) { return _firstSync || _shardSig(key) !== _lastShardSig[key]; }
-function _snapshotShard(key) { _lastShardSig[key] = _shardSig(key); }
+function _snapshotShard(key, sig) { _lastShardSig[key] = sig !== undefined ? sig : _shardSig(key); }
 
 // Per-MONTH diff guard for the sharded sales/log arrays. _shardChanged only tells us the
 // array changed SOMEWHERE — it doesn't say where. Without this, _syncSalesShards/
@@ -3002,8 +3017,38 @@ function _chunkChanged(chunk, keys) {
   return current !== _lastSyncedChunk[chunk];
 }
 
-function _snapshotChunk(chunk, keys) {
-  _lastSyncedChunk[chunk] = JSON.stringify(_chunkDoc(chunk, keys));
+// `sig` = the chunk's JSON captured when this sync STARTED. Snapshotting the live state after the
+// network write instead would also "confirm" any edit made while the write was in flight — that
+// edit was never in the doc we wrote, so it would look already-synced and never be pushed.
+function _snapshotChunk(chunk, keys, sig) {
+  _lastSyncedChunk[chunk] = sig !== undefined ? sig : JSON.stringify(_chunkDoc(chunk, keys));
+}
+
+// Records edited in place (✎ buttons etc.) keep their original `at`/`updated_at`, so on merge a
+// stale device's old copy TIES with the edit and whichever device pushes next wins — silently
+// reverting the edit. Before every push, compare each record to what this device last
+// confirmed on the server and, if its content changed but its timestamp didn't, stamp it
+// `last_edited_at = now`, so last-edit-wins resolves correctly for EVERY edit site at once.
+const _STAMP_EDIT_CHUNKS = new Set(["hr", "hr_meta", "purchases", "waste", "shifts", "suggestions", "roster", "overhead", "equipment", "kpi", "media", "admin_trash"]);
+function _stampEditedRecords() {
+  const stamp = now();
+  for (const [chunk, keys] of Object.entries(STATE_CHUNKS)) {
+    if (!_STAMP_EDIT_CHUNKS.has(chunk)) continue;
+    const prevRaw = _lastSyncedChunk[chunk];
+    if (!prevRaw) continue;
+    let prev; try { prev = JSON.parse(prevRaw); } catch (_) { continue; }
+    for (const k of keys) {
+      if (!Array.isArray(prev[k]) || !Array.isArray(state[k])) continue;
+      const before = new Map();
+      for (const r of prev[k]) if (r && r.id != null) before.set(r.id, r);
+      for (const r of state[k]) {
+        if (!r || typeof r !== "object" || r.id == null) continue;
+        const old = before.get(r.id);
+        if (!old || _recTime(old) !== _recTime(r)) continue;   // new record, or already re-stamped
+        if (JSON.stringify(old) !== JSON.stringify(r)) r.last_edited_at = stamp;
+      }
+    }
+  }
 }
 
 async function doSync() {
@@ -3023,7 +3068,11 @@ async function doSync() {
     // Detect any records deleted locally since the last sync and tombstone them, so the
     // merge below strips them instead of letting another device resurrect them.
     _collectDeletions();
-    const _anyChunkDirty = Object.entries(STATE_CHUNKS).some(([c, k]) => _chunkChanged(c, k));
+    _stampEditedRecords();
+    // Capture what we're about to send (see _snapshotChunk) — edits landing mid-write stay dirty.
+    const _startSig = {};
+    for (const [c, k] of Object.entries(STATE_CHUNKS)) _startSig[c] = JSON.stringify(_chunkDoc(c, k));
+    const _anyChunkDirty = Object.entries(STATE_CHUNKS).some(([c]) => _firstSync || _startSig[c] !== _lastSyncedChunk[c]);
     const writes = Object.entries(STATE_CHUNKS).map(([chunk, keys]) => {
       // menu_data is merged (not overwritten) to protect item costs — see _menuMergeDoc.
       // Always run the merge (not gated on _chunkChanged): it also collapses duplicate
@@ -3031,9 +3080,9 @@ async function doSync() {
       // when the deduped result already matches remote, so the extra read is cheap.
       if (chunk === "menu_data") {
         return _menuMergeDoc().then(doc => {
-          if (!doc) { _snapshotChunk(chunk, keys); return; }
+          if (!doc) { _snapshotChunk(chunk, keys, _startSig[chunk]); return; }
           return db.collection("state").doc(chunk).set(doc)
-            .then(() => _snapshotChunk(chunk, keys))
+            .then(() => _snapshotChunk(chunk, keys, _startSig[chunk]))
             .catch(err => { err._chunk = chunk; throw err; });
         });
       }
@@ -3043,7 +3092,7 @@ async function doSync() {
         if (!_chunkChanged(chunk, keys)) return Promise.resolve();
         return _invAlertsMergeDoc().then(doc =>
           db.collection("state").doc(chunk).set(doc)
-            .then(() => _snapshotChunk(chunk, keys))
+            .then(() => _snapshotChunk(chunk, keys, _startSig[chunk]))
             .catch(err => { err._chunk = chunk; throw err; }));
       }
       // kpi is merged then retention-pruned so its two unbounded append-only logs
@@ -3053,7 +3102,7 @@ async function doSync() {
         if (!_chunkChanged(chunk, keys)) return Promise.resolve();
         return _kpiMergeDoc().then(doc =>
           db.collection("state").doc(chunk).set(doc)
-            .then(() => _snapshotChunk(chunk, keys))
+            .then(() => _snapshotChunk(chunk, keys, _startSig[chunk]))
             .catch(err => { err._chunk = chunk; throw err; }));
       }
       // overhead is merged so a stale device can't drop another device's entries —
@@ -3062,7 +3111,7 @@ async function doSync() {
         if (!_chunkChanged(chunk, keys)) return Promise.resolve();
         return _overheadMergeDoc().then(doc =>
           db.collection("state").doc(chunk).set(doc)
-            .then(() => _snapshotChunk(chunk, keys))
+            .then(() => _snapshotChunk(chunk, keys, _startSig[chunk]))
             .catch(err => { err._chunk = chunk; throw err; }));
       }
       // inv_engine: engine_alerts used to live nested here before being split into its own
@@ -3076,7 +3125,7 @@ async function doSync() {
         return _mergeChunkDoc(chunk, keys).then(doc => {
           if (doc.inv_engine && "engine_alerts" in doc.inv_engine) delete doc.inv_engine.engine_alerts;
           return db.collection("state").doc(chunk).set(doc)
-            .then(() => _snapshotChunk(chunk, keys))
+            .then(() => _snapshotChunk(chunk, keys, _startSig[chunk]))
             .catch(err => { err._chunk = chunk; throw err; });
         });
       }
@@ -3102,20 +3151,25 @@ async function doSync() {
             // Keep this device in step with what was just written (local ∪ server,
             // newer-wins), so a stale device converges instead of re-pushing old cards.
             if (chunk === "recipes" && Array.isArray(doc.handbook_recipes)) state.handbook_recipes = doc.handbook_recipes;
-            _snapshotChunk(chunk, keys);
+            _snapshotChunk(chunk, keys, _startSig[chunk]);
           });
       }).catch(err => { err._chunk = chunk; throw err; });
     });
-    const salesChanged = _shardChanged("sales") || _shardChanged("order_items") || _shardChanged("orders");
-    const logsChanged  = _shardChanged("shift_closes") || _shardChanged("cleaning_logs") ||
-                         _shardChanged("signin_stamps") || _shardChanged("snapshots");
+    // Same rule as the chunks: record the signature taken BEFORE the write, so a shift close /
+    // sales row added mid-write stays dirty instead of being snapshotted as already synced.
+    const _shSig = {};
+    for (const k of ["sales", "order_items", "orders", "shift_closes", "cleaning_logs", "signin_stamps", "snapshots"]) _shSig[k] = _shardSig(k);
+    const _shChanged = k => _firstSync || _shSig[k] !== _lastShardSig[k];
+    const salesChanged = _shChanged("sales") || _shChanged("order_items") || _shChanged("orders");
+    const logsChanged  = _shChanged("shift_closes") || _shChanged("cleaning_logs") ||
+                         _shChanged("signin_stamps") || _shChanged("snapshots");
     const shardWrites = [
       salesChanged ? _syncSalesShards().then(() => {
-        _snapshotShard("sales"); _snapshotShard("order_items"); _snapshotShard("orders");
+        _snapshotShard("sales", _shSig.sales); _snapshotShard("order_items", _shSig.order_items); _snapshotShard("orders", _shSig.orders);
       }) : Promise.resolve(),
       logsChanged ? _syncMonthShards().then(() => {
-        _snapshotShard("shift_closes"); _snapshotShard("cleaning_logs");
-        _snapshotShard("signin_stamps"); _snapshotShard("snapshots");
+        _snapshotShard("shift_closes", _shSig.shift_closes); _snapshotShard("cleaning_logs", _shSig.cleaning_logs);
+        _snapshotShard("signin_stamps", _shSig.signin_stamps); _snapshotShard("snapshots", _shSig.snapshots);
       }) : Promise.resolve(),
     ];
     // allSettled, not all: one rejected chunk (e.g. a doc over 1 MB) used to abort the
@@ -3402,6 +3456,7 @@ async function _kpiMergeDoc() {
 async function pullFromFirestore() {
   try {
     const chunkNames = Object.keys(STATE_CHUNKS);
+    const _editSeq0 = _localEditSeq;
 
     // Read the sync pulse BEFORE the chunks: a change landing mid-pull then still differs
     // from what we record, so the next check pulls again instead of missing it.
@@ -3491,6 +3546,16 @@ async function pullFromFirestore() {
       }
     }
 
+    // The fetch above takes seconds. If the user edited anything meanwhile, Object.assign below
+    // would replace `state` with the (older) remote snapshot and silently throw that edit away
+    // — then doSync would push the reverted state and clear the dirty flag. This was the
+    // "I ticked it / changed it and it reverted or never got recorded" bug. Never overwrite a
+    // real local state that changed mid-pull: flush first, then pull again.
+    if (_localEditSeq !== _editSeq0 && state.settings && state.settings.last_pull) {
+      _pullPendingAfterFlush = true;
+      queueSync();
+      return { ok: false, deferred: true, err: "local edits in progress — pull deferred until they are saved" };
+    }
     const settingsBak = state.settings;
     Object.assign(state, remote);
     migrateState(state);
@@ -3682,6 +3747,7 @@ async function _pulseCheck(sig, reason) {
     updateSyncBadge("syncing");
     const r = await pullFromFirestore();          // pull records the new pulse on success
     if (r.ok) { updateSyncBadge("synced"); if (!_formInProgress()) render(); }
+    else if (r.deferred) { updateSyncBadge("syncing"); }   // local edits are being saved first; pull re-runs right after
     else { console.warn("[sync] pulse pull failed, will retry", r.err); updateSyncBadge("error", "Could not refresh from other devices — retrying…"); }
   } finally {
     _pulsePulling = false;
