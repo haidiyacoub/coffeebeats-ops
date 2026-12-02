@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261202-221 -->
+<!-- CB_BUILD:20261202-251 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261202-221";
+  var BUILD = "20261202-251";
   (function() {
     function checkFresh() {
       try {
@@ -1541,6 +1541,14 @@ function migrateState(s) {
   s.overhead_preset_history = s.overhead_preset_history || {}; // pk → [{from_month, amount}]
   s.overhead_custom_cats    = s.overhead_custom_cats    || []; // [{value,label,updated_at,updated_by,deleted}] — owner-added recurring line items
   s.overhead_cat_overrides  = s.overhead_cat_overrides  || {}; // built-in category value → { label?, hidden?, updated_at }
+  // One-time (2026-12-02): owner asked to drop these four from the Fixed monthly amounts list.
+  if (!s._overhead_fixed_removed_v1) {
+    const _t = new Date().toISOString();
+    ["electricity", "cleaner_salary", "pos_fees", "gardener_salary"].forEach(k => {
+      s.overhead_cat_overrides[k] = { ...(s.overhead_cat_overrides[k] || {}), hidden: true, updated_at: _t };
+    });
+    s._overhead_fixed_removed_v1 = true;
+  }
   s.maintenance_config      = s.maintenance_config      || {}; // engineers + schedule anchors for equipment maintenance
   s.equipment               = s.equipment               || []; // fixed-asset register — [{id,name,category,branch,purchase_date,cost,supplier,model_serial,useful_life_years,status,paid_from,note,by,by_name,at,updated_at}]
   s.owner_account           = s.owner_account           || []; // personal-funds tracker — [{id,date,amount,source,ref,branch,label,reimbursed,reimbursed_at,reimburse_ref,by,by_name,at,updated_at}]
@@ -13326,9 +13334,21 @@ function staffSalaryShareForBranch(uid, branch) {
   return assign === bKey ? 1 : 0;
 }
 // Total staff salary charged to `branch` for `month` (rounded EGP).
+// Who is on payroll for `month`. A salary_config alone must NOT keep someone on the books forever (Amr left
+// 2026-09-30 but was still charged 8,000/month in every P&L). Rule: a payout ticked that month, or employed
+// that month per barista_dates (a leaver counts for the month they left), or — only when there is no hire/exit
+// history at all — active / has a salary config.
+function salaryStaffForMonth(month) {
+  return (state.users || []).filter(x => {
+    if (!["barista", "head_barista"].includes(x.role)) return false;
+    if (salaryPaidTickAmount(x.id, month) != null) return true;
+    const was = wasActiveInMonth(x.id, month);
+    if (was !== null) return was;
+    return !!x.active || !!(state.salary_config || {})[x.id];
+  });
+}
 function branchSalaryForMonth(branch, month, staffList) {
-  const staff = staffList || (state.users || []).filter(x =>
-    ["barista", "head_barista"].includes(x.role) && (x.active || !!(state.salary_config || {})[x.id]));
+  const staff = staffList || salaryStaffForMonth(month);
   return Math.round(staff.reduce((s, p) =>
     s + salaryCostForMonth(p.id, month) * staffSalaryShareForBranch(p.id, branch), 0));
 }
@@ -18990,11 +19010,9 @@ routes.dashboard = function (u, params) {
 
     const ohRows = state.overheads.filter(o => (o.branch ? branchKey(o.branch) === bKey : true) && (o.month || "") === month && (o.paid !== false));
     const overheadsTotal = ohRows.reduce((s,o) => s + (Number(o.amount)||0), 0);
-    const activeStaff = (state.users || []).filter(x =>
-      ["barista","head_barista"].includes(x.role) && (x.active || !!(state.salary_config || {})[x.id]));
     // Each barista's salary is charged to the branch they work at (rotating staff split 50/50)
     // — see branchSalaryForMonth / getStaffSalaryBranch. Set in Monthly Overheads → Staff salaries.
-    const salariesTotal = branchSalaryForMonth(bKey, month, activeStaff);
+    const salariesTotal = branchSalaryForMonth(bKey, month);
     const depreciation = equipmentDepForMonth(bKey, month);   // OX/new equipment spread monthly
     const totalOpex = overheadsTotal + salariesTotal + venueShare + depreciation;
 
@@ -19691,14 +19709,10 @@ routes.dashboard = function (u, params) {
     const overheadsTotal = ohRows.reduce((s,o) => s + (Number(o.amount)||0), 0);
     // Salaries: sum per-month snapshots across the range so historical changes are preserved.
     const _numMonths = rangeMonths.length || 1;
-    const _activeStaff = (state.users || []).filter(x =>
-      ["barista","head_barista"].includes(x.role) &&
-      (x.active || !!(state.salary_config || {})[x.id])
-    );
     // Per-barista branch allocation (rotating staff split 50/50), summed across the range.
     const _salaryBranch = branch === "events" ? "maadi" : branch;
     const salariesTotal = rangeMonths.reduce((total, m) =>
-      total + branchSalaryForMonth(_salaryBranch, m, _activeStaff), 0);
+      total + branchSalaryForMonth(_salaryBranch, m), 0);
     // ---------- Revenue base + location cost ----------
     // Same model as Dashboards → P&L by month: 14% VAT comes off the top at BOTH branches,
     // and after-VAT sales (plRevenue) is the single base every margin is measured against —
@@ -19812,10 +19826,10 @@ routes.dashboard = function (u, params) {
         ]));
       }
       if (salariesTotal > 0) {
-        const _perPerson = _activeStaff.map(p => {
+        const _perPerson = (state.users || []).filter(x => ["barista","head_barista"].includes(x.role)).map(p => {
           const share = staffSalaryShareForBranch(p.id, _salaryBranch);
           if (share <= 0) return null;
-          const amt = rangeMonths.reduce((s, m) => s + salaryCostForMonth(p.id, m) * share, 0);
+          const amt = rangeMonths.reduce((s, m) => s + (salaryStaffForMonth(m).some(x => x.id === p.id) ? salaryCostForMonth(p.id, m) * share : 0), 0);
           return amt > 0 ? { name: p.name, amt: Math.round(amt), rotating: getStaffSalaryBranch(p.id) === "split" } : null;
         }).filter(Boolean).sort((a, b) => b.amt - a.amt);
         card.appendChild(el("div", { class: "kv" }, [
@@ -25785,7 +25799,7 @@ routes.app_guide = function (u) {
       en_title: "Monthly Overheads",
       ar_title: "المصاريف الشهرية الثابتة",
       en_steps: [
-        "Owner/accountant screen for tracking recurring monthly bills: electricity, internet, cleaner salary, accountant salary, POS fees, gardener salary, and loan payment — each with a preset amount per branch.",
+        "Owner/accountant screen for tracking recurring monthly bills: internet, accountant salary, and loan payment (electricity, cleaner, POS fees and gardener were removed from the fixed list on 2026-12-02) — each with a preset amount per branch.",
         "Each month, tick a bill as <strong>paid</strong> and enter the actual amount and date. This creates a record for that month only — editing the preset amount affects the current and future months, but never rewrites a past month's history.",
         "One-off costs (marketing, sponsorships, uniforms, maintenance, pest control, miscellaneous) are logged manually with <strong>➕</strong> whenever they happen, instead of monthly. Anything that adds to <strong>stock</strong> goes in Record Purchase instead — not here.",
         "<strong>Both branches:</strong> for a shared cost, pick <strong>🔀 Both branches</strong>, enter one total and OX's share % — it saves as two linked entries, one per branch, so each branch's P&L carries its part. Deleting one removes both.",
