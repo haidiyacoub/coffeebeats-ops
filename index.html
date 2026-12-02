@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261202-739 -->
+<!-- CB_BUILD:20261202-214 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261202-739";
+  var BUILD = "20261202-214";
   (function() {
     function checkFresh() {
       try {
@@ -10915,7 +10915,9 @@ routes.salaries = function (u) {
       if (x.active) return true;
       if (wasActiveInMonth(x.id, month)) return true; // left this month → final pay still due
       if (!isPast)  return false;
-      return !!(state.salary_config[x.id])
+      // salary_config alone only counts when there is no hire/exit history saying they'd already
+      // left (wasActiveInMonth === false); otherwise every leaver showed in every past month.
+      return (wasActiveInMonth(x.id, month) === null && !!(state.salary_config[x.id]))
         || state.penalties.some(r => r.user_id === x.id && monthFn(r))
         || state.overtime_logs.some(r => r.user_id === x.id && monthFn(r))
         || state.salary_loans.some(r => r.user_id === x.id && monthFn(r))
