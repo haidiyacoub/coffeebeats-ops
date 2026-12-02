@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261202-323 -->
+<!-- CB_BUILD:20261202-334 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261202-323";
+  var BUILD = "20261202-334";
   (function() {
     function checkFresh() {
       try {
@@ -17279,12 +17279,9 @@ routes.roster = function (u) {
 
   // ── Google Calendars ────────────────────────────────────────
   const GCAL_TABS = [
-    { key: "big_studio",    label: "🎭 Big Studio",    icon: "🎭", color: "#6c47ff",
-      calId: "theactorsinstrument@gmail.com",
-      src: "https://calendar.google.com/calendar/embed?src=theactorsinstrument%40gmail.com&ctz=Africa%2FCairo" },
-    { key: "small_studio",  label: "🎬 Small Studio",  icon: "🎬", color: "#0ea5e9",
-      calId: "36tgil07g61tskionpia7d0tuc@group.calendar.google.com",
-      src: "https://calendar.google.com/calendar/embed?src=36tgil07g61tskionpia7d0tuc%40group.calendar.google.com&ctz=Africa%2FCairo" },
+    { key: "coffee_beats", label: "☕ Coffee Beats",  icon: "☕", color: "#6c47ff",
+      calId: "c_9c43cd233c530c1250d2f79aa877c199cf7a9cfe5052338569ab91431927b7e6@group.calendar.google.com",
+      src: "https://calendar.google.com/calendar/embed?src=c_9c43cd233c530c1250d2f79aa877c199cf7a9cfe5052338569ab91431927b7e6%40group.calendar.google.com&ctz=Africa%2FCairo" },
     { key: "events",        label: "🎪 CB Events",     icon: "🎪", color: "#e11d48",
       calId: "c_2f564847884c6daa36066faf75962669f717c476550c0e8acc94c19120aa8c6b@group.calendar.google.com",
       src: "https://calendar.google.com/calendar/embed?src=c_2f564847884c6daa36066faf75962669f717c476550c0e8acc94c19120aa8c6b%40group.calendar.google.com&ctz=Africa%2FCairo" },
@@ -17302,7 +17299,7 @@ routes.roster = function (u) {
     el("span", { style: { fontSize: "18px" } }, "📆"),
     el("div", {}, [
       el("div", { style: { fontWeight: "700", fontSize: "14px" } }, "Live Calendars"),
-      el("div", { class: "muted small" }, "Big Studio · Small Studio · CB Events"),
+      el("div", { class: "muted small" }, "Coffee Beats · CB Events"),
     ]),
   ]);
 
