@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261203-089 -->
+<!-- CB_BUILD:20261203-105 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261203-089";
+  var BUILD = "20261203-105";
   (function() {
     function checkFresh() {
       try {
@@ -26037,6 +26037,7 @@ routes.app_guide = function (u) {
         "Tap the <strong>Training</strong> tile (or <strong>My Training</strong>) to open your quiz.",
         "Quizzes are <strong>adaptive</strong> — the level (Beginner / Intermediate / Advanced) is set based on your previous scores and weak topics.",
         "⚠️ <strong>Every test ends with the 9 Barista Study Guide questions</strong> (principles, Washed vs Natural, degassing, Hario Switch, Siphon, bar lines). Study the red <strong>VERY IMPORTANT</strong> Study Guide card in Handbook → Study Guide first.",
+        "🔁 <strong>Re-test:</strong> every question you got wrong on last month's test comes back at the start of this month's test, marked <em>Missed last time</em>. Your result shows how many you fixed.",
         "Answer each question. Once you select an answer, it <strong>locks immediately</strong> and the correct answer is revealed — you cannot change it.",
         "Your score is submitted automatically when all questions are answered.",
         "Your result shows your <strong>overall score %</strong> and a <strong>by-topic breakdown</strong>. Topics where you scored below 80% are flagged as weak topics to study before next month.",
@@ -26048,6 +26049,7 @@ routes.app_guide = function (u) {
         "اضغط على بلاطة <strong>التدريب</strong> (أو <strong>اختباراتي</strong>) لفتح اختبارك.",
         "الاختبارات <strong>تكيّفية</strong> — يُحدَّد المستوى (مبتدئ / متوسط / متقدم) بناءً على درجاتك السابقة ونقاط ضعفك.",
         "⚠️ <strong>كل اختبار بينتهي بـ ٩ أسئلة من دليل الباريستا</strong> (المبادئ، Washed و Natural، الـ Degassing، الـ Hario Switch، الـ Siphon، جمل البار). ذاكر كارت الدليل الأحمر <strong>مهم جداً</strong> في الدليل ← دليل الباريستا.",
+        "🔁 <strong>إعادة الاختبار:</strong> كل سؤال أخطأت فيه في اختبار الشهر الماضي بيرجع لك في أول اختبار الشهر ده بعلامة <em>أخطأت فيه الشهر الماضي</em>. والنتيجة بتوريك كام سؤال صحّحت.",
         "أجب على كل سؤال. فور اختيار إجابة، <strong>تُقفل فوراً</strong> وتظهر الإجابة الصحيحة — لا يمكن تغييرها.",
         "تُرسَل نتيجتك تلقائياً عند الإجابة على جميع الأسئلة.",
         "تعرض نتيجتك <strong>الدرجة الإجمالية %</strong> وتفصيلاً <strong>حسب الموضوع</strong>. المواضيع التي سجّلت فيها أقل من 80% تُحدَّد كنقاط ضعف للدراسة قبل الشهر القادم.",
@@ -26462,11 +26464,15 @@ routes.app_guide = function (u) {
       en_steps: [
         "Owner/head barista view of every barista's monthly training quiz: who's completed it, who's still pending, and the team average score.",
         "Quizzes generate automatically each month for every active barista; <strong>Regenerate quizzes</strong> manually creates one for anyone who doesn't have one yet.",
+        "Each barista card has a <strong>📚 Study report</strong> button: every question they got wrong across past tests (or a month range), grouped by topic with the correct answer, marked ✅ if they fixed it later. Copy it, send it on WhatsApp, or print it so they know what to study.",
+        "Next month's quiz automatically <strong>re-tests the questions each barista got wrong</strong>; the card shows the re-test count and how many were fixed.",
         "Baristas scoring under 70% are flagged as <strong>Needs work</strong> at the top of the list so you know who to follow up with before the next quiz.",
       ],
       ar_steps: [
         "عرض للمالك ورئيس البريستا لاختبار كل بريستا الشهري: من أكمله، من لا يزال معلّقاً، ومتوسط نتيجة الفريق.",
         "الاختبارات تُنشأ تلقائياً كل شهر لكل بريستا نشط؛ <strong>إعادة توليد الاختبارات</strong> تُنشئ اختباراً يدوياً لمن ليس لديه واحد بعد.",
+        "كل كارت بريستا فيه زرار <strong>📚 تقرير المذاكرة</strong>: كل سؤال أخطأ فيه في الاختبارات السابقة (أو فترة شهور تختارها)، مجمّعة حسب الموضوع مع الإجابة الصحيحة، وعليها ✅ لو صحّحها بعدين. انسخه أو ابعته واتساب أو اطبعه عشان يعرف يذاكر إيه.",
+        "اختبار الشهر الجاي <strong>بيعيد تلقائياً الأسئلة اللي كل بريستا أخطأ فيها</strong>، والكارت بيعرض عددها وكام واحد صحّحه.",
         "من يسجل أقل من 70% يُعلَّم <strong>يحتاج إلى عمل</strong> في أعلى القائمة حتى تعرف من تتابع معه قبل الاختبار القادم.",
       ],
     },
@@ -30827,17 +30833,36 @@ function trainingGetWeakTopics(staffId) {
     .map(([t]) => t);
 }
 
-function trainingBuildQuestions(staffId, level) {
-  const base  = TRAINING_QUESTIONS.filter(q => q.level === level);
+// Question ids a barista got WRONG (or left blank) on their most recent completed
+// quiz before `month`. Study-guide questions are excluded: they are appended to every test anyway.
+function trainingWrongIds(staffId, month) {
+  const prev = (state.training_quizzes || [])
+    .filter(q => q.staff_id === staffId && q.status === "completed" && q.month < month)
+    .sort((a,b) => b.month.localeCompare(a.month))[0];
+  if (!prev) return [];
+  return (prev.question_ids || []).filter(id => {
+    const q = TRAINING_QUESTIONS.find(x => x.id === id);
+    return q && q.topic !== "study_guide" && (prev.answers || {})[id] !== q.correct;
+  });
+}
+
+function trainingBuildQuestions(staffId, level, month) {
+  month = month || new Date().toISOString().slice(0, 7);
+  // 1. Re-test: every question missed on last month's test comes back first.
+  const retest = trainingWrongIds(staffId, month);
+  const base  = TRAINING_QUESTIONS.filter(q => q.level === level && !retest.includes(q.id));
   const weak  = trainingGetWeakTopics(staffId);
   // Pull remedial questions from any level that cover the weak topics
   const remedial = weak.length
-    ? TRAINING_QUESTIONS.filter(q => q.level !== level && q.topic !== "study_guide" && weak.includes(q.topic))
+    ? TRAINING_QUESTIONS.filter(q => q.level !== level && q.topic !== "study_guide" && weak.includes(q.topic) && !retest.includes(q.id))
         .slice(0, 3)
     : [];
-  // Shuffle base and take up to 12, then append remedial, then the Study Guide quiz at the END (always)
+  // Re-test first, then 12 fresh questions, then remedial, then the Study Guide quiz at the END (always)
   const shuffled = [...base].sort(() => Math.random() - 0.5).slice(0, 12);
-  return [...shuffled.map(q => q.id), ...remedial.map(q => q.id), ...TRAINING_STUDY_GUIDE_IDS];
+  return {
+    ids: [...retest, ...shuffled.map(q => q.id), ...remedial.map(q => q.id), ...TRAINING_STUDY_GUIDE_IDS],
+    retest,
+  };
 }
 
 function trainingTriggerMonth(month) {
@@ -30847,10 +30872,11 @@ function trainingTriggerMonth(month) {
     const exists = (state.training_quizzes || []).some(q => q.staff_id === u.id && q.month === month);
     if (exists) continue;
     const level  = trainingGetBaristaLevel(u.id);
-    const qIds   = trainingBuildQuestions(u.id, level);
+    const built  = trainingBuildQuestions(u.id, level, month);
+    const qIds   = built.ids;
     state.training_quizzes.push({
       id: uuid(), staff_id: u.id, staff_name: u.name, month, level,
-      question_ids: qIds, status: "pending",
+      question_ids: qIds, retest_ids: built.retest, retest_checked: true, status: "pending",
       triggered_at: now(), answers: {}, score: null, topic_scores: {}, weak_topics: [],
     });
     created++;
@@ -30881,7 +30907,12 @@ function trainingScoreQuiz(quiz) {
   }
   const weakTopics = Object.entries(topicScores)
     .filter(([,pct]) => pct < 60).map(([t]) => t);
-  return { score, topicScores, weakTopics };
+  const rt = quiz.retest_ids || [];
+  const retestFixed = rt.filter(id => {
+    const q = TRAINING_QUESTIONS.find(x => x.id === id);
+    return q && quiz.answers[id] === q.correct;
+  }).length;
+  return { score, topicScores, weakTopics, retestFixed, retestTotal: rt.length };
 }
 
 // ── Route: my_training (barista view) ────────────────────────
@@ -30997,6 +31028,15 @@ routes.training_quiz_take = function(u) {
     quiz.updated_at = now();
     saveState();
   }
+  // Re-test: a quiz generated before this rule existed gets last month's wrong questions put at the front
+  if (!quiz.retest_checked) {
+    const rt = trainingWrongIds(u.id, month);
+    quiz.retest_ids = rt;
+    quiz.question_ids = [...rt, ...quiz.question_ids.filter(id => !rt.includes(id))];
+    quiz.retest_checked = true;
+    quiz.updated_at = now();
+    saveState();
+  }
   const questions = quiz.question_ids.map(id => TRAINING_QUESTIONS.find(q => q.id === id)).filter(Boolean);
   let currentIdx = 0;
   const answers  = { ...quiz.answers };
@@ -31027,6 +31067,10 @@ routes.training_quiz_take = function(u) {
     // Topic chip
     body.appendChild(el("div", { class: "chip", style: { marginBottom: "10px", display: "inline-block" } },
       `${TRAINING_TOPIC_AR[q.topic] || q.topic}`));
+    if ((quiz.retest_ids || []).includes(q.id)) {
+      body.appendChild(el("div", { class: "chip", style: { marginBottom: "10px", marginInlineStart: "6px", display: "inline-block", background: "#fef3c7", color: "#92400e" } },
+        "🔁 أخطأت فيه الشهر الماضي · Missed last time"));
+    }
 
     // Question text (Arabic primary)
     body.appendChild(el("div", { style: { fontSize: "18px", fontWeight: "700", marginBottom: "4px", direction: "rtl", textAlign: "right" } }, q.ar));
@@ -31134,6 +31178,7 @@ routes.training_quiz_take = function(u) {
         quiz.score        = result.score;
         quiz.topic_scores = result.topicScores;
         quiz.weak_topics  = result.weakTopics;
+        quiz.retest_fixed = result.retestFixed;
         quiz.status       = "completed";
         quiz.completed_at = now();
         saveState({ immediate: true });
@@ -31173,6 +31218,10 @@ routes.training_quiz_take = function(u) {
       body.appendChild(row);
     }
 
+    if ((quiz.retest_ids || []).length) {
+      body.appendChild(el("div", { style: { marginTop: "12px", padding: "10px 12px", borderRadius: "8px", background: "#fef3c7", color: "#92400e", fontSize: "13px", fontWeight: "600" } },
+        `🔁 إعادة الاختبار: صححت ${quiz.retest_fixed || 0} من ${quiz.retest_ids.length} · Re-test: you fixed ${quiz.retest_fixed || 0} of ${quiz.retest_ids.length} questions you missed last month`));
+    }
     // Weak topics study guide
     if (quiz.weak_topics.length) {
       const study = el("div", { style: { background: "#fff8f0", border: "1px solid #f59e0b", borderRadius: "10px", padding: "12px 14px", marginTop: "12px" } });
@@ -31201,6 +31250,137 @@ routes.training_quiz_take = function(u) {
   }
 
   buildQuestion();
+  return wrap;
+};
+
+// ── Route: training_study_report (owner: per-barista mistakes report) ──
+// Collects every question a barista got wrong across past tests (optionally a month range),
+// grouped by topic, with the correct answer — to send them as a study sheet.
+function trainingStudyData(staffId, fromM, toM) {
+  const quizzes = (state.training_quizzes || [])
+    .filter(q => q.staff_id === staffId && q.status === "completed"
+      && (!fromM || q.month >= fromM) && (!toM || q.month <= toM))
+    .sort((a,b) => a.month.localeCompare(b.month));
+  const byQ = {};
+  for (const quiz of quizzes) {
+    for (const id of (quiz.question_ids || [])) {
+      const q = TRAINING_QUESTIONS.find(x => x.id === id);
+      if (!q) continue;
+      const ans = (quiz.answers || {})[id];
+      const e = byQ[id] || (byQ[id] = { q, missed: [], lastCorrect: false, lastChosen: null, seen: 0 });
+      e.seen++;
+      e.lastCorrect = ans === q.correct;
+      if (!e.lastCorrect) { e.missed.push(quiz.month); e.lastChosen = ans || null; }
+    }
+  }
+  const wrong = Object.values(byQ).filter(e => e.missed.length);
+  const byTopic = {};
+  for (const e of wrong) (byTopic[e.q.topic] = byTopic[e.q.topic] || []).push(e);
+  for (const t of Object.keys(byTopic)) byTopic[t].sort((a,b) => (a.lastCorrect - b.lastCorrect) || (b.missed.length - a.missed.length));
+  const topics = Object.keys(byTopic).sort((a,b) => byTopic[b].filter(e=>!e.lastCorrect).length - byTopic[a].filter(e=>!e.lastCorrect).length);
+  return { quizzes, wrong, byTopic, topics };
+}
+
+function trainingStudyText(person, d, fromM, toM) {
+  const optTxt = (q, id, lang) => { const o = q.opts.find(x => x.id === id); return o ? o[lang] : ""; };
+  const L = [];
+  L.push(`📚 تقرير المذاكرة · Study report`);
+  L.push(`${person.name} — ${d.quizzes.length ? d.quizzes[0].month + " → " + d.quizzes[d.quizzes.length-1].month : ""}`);
+  const avg = d.quizzes.length ? Math.round(d.quizzes.reduce((s,q)=>s+q.score,0)/d.quizzes.length) : 0;
+  L.push(`${d.quizzes.length} اختبار · tests · متوسط · avg ${avg}%`);
+  L.push("");
+  if (!d.wrong.length) { L.push("🌟 لا توجد أخطاء · No mistakes. Great work!"); return L.join("\n"); }
+  for (const t of d.topics) {
+    L.push(`■ ${TRAINING_TOPIC_AR[t] || t} (${t})`);
+    for (const e of d.byTopic[t]) {
+      const q = e.q;
+      L.push(`${e.lastCorrect ? "✅" : "❌"} ${q.ar}`);
+      L.push(`   ${q.en}`);
+      L.push(`   ✔ ${optTxt(q, q.correct, "ar")}`);
+      L.push(`   ✔ ${optTxt(q, q.correct, "en")}`);
+      L.push(`   ${e.missed.length > 1 ? `أخطأت ${e.missed.length} مرات · missed ${e.missed.length}×` : `أخطأت في ${e.missed[0]} · missed ${e.missed[0]}`}${e.lastCorrect ? " — صحّحتها · fixed later" : ""}`);
+    }
+    L.push("");
+  }
+  return L.join("\n");
+}
+
+routes.training_study_report = function(u) {
+  const wrap = el("div", {});
+  const staffId = route.params.staffId;
+  const person = staffDir.all().find(x => x.id === staffId || x.uid === staffId) || { id: staffId, name: route.params.name || "Barista" };
+  wrap.appendChild(header("Study report · تقرير المذاكرة", person.name));
+  let fromM = route.params.from || "", toM = route.params.to || "";
+  const d = trainingStudyData(person.id, fromM, toM);
+
+  // Range filter
+  const filt = el("div", { class: "card", style: { marginBottom: "12px", display: "flex", gap: "8px", flexWrap: "wrap", alignItems: "center" } });
+  const fIn = el("input", { type: "month", value: fromM });
+  const tIn = el("input", { type: "month", value: toM });
+  filt.appendChild(el("span", { class: "muted small" }, "من · From"));
+  filt.appendChild(fIn);
+  filt.appendChild(el("span", { class: "muted small" }, "إلى · To"));
+  filt.appendChild(tIn);
+  const apply = el("button", { class: "btn secondary" }, "تطبيق · Apply");
+  apply.addEventListener("click", () => go("training_study_report", { staffId: person.id, name: person.name, from: fIn.value, to: tIn.value }));
+  filt.appendChild(apply);
+  wrap.appendChild(filt);
+
+  if (!d.quizzes.length) {
+    wrap.appendChild(el("div", { class: "card muted" }, "لا توجد اختبارات مكتملة في هذه الفترة · No completed tests in this period."));
+    wrap.appendChild(btnBack());
+    return wrap;
+  }
+
+  const open = d.wrong.filter(e => !e.lastCorrect).length;
+  const sum = el("div", { class: "card", style: { marginBottom: "12px" } });
+  sum.appendChild(el("div", { style: { fontWeight: "700" } }, `${d.quizzes.length} اختبار · tests: ` + d.quizzes.map(q => `${q.month} ${Math.round(q.score)}%`).join(" · ")));
+  sum.appendChild(el("div", { style: { marginTop: "6px", fontSize: "13px" } },
+    `❌ ${open} ما زالت خاطئة · still wrong   ✅ ${d.wrong.length - open} تم تصحيحها · fixed later`));
+  wrap.appendChild(sum);
+
+  const text = trainingStudyText(person, d, fromM, toM);
+  const bar = el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginBottom: "12px" } });
+  const copyBtn = el("button", { class: "btn secondary" }, "📋 نسخ · Copy");
+  copyBtn.addEventListener("click", async () => { try { await navigator.clipboard.writeText(text); toast("Copied · تم النسخ"); } catch(e) { toast("Copy failed"); } });
+  const waBtn = el("button", { class: "btn secondary" }, "💬 واتساب · WhatsApp");
+  waBtn.addEventListener("click", () => window.open("https://wa.me/?text=" + encodeURIComponent(text), "_blank"));
+  const prBtn = el("button", { class: "btn secondary" }, "🖨 طباعة · Print");
+  prBtn.addEventListener("click", () => {
+    const w = window.open("", "_blank");
+    if (!w) { toast("Allow pop-ups to print"); return; }
+    const esc = t => String(t).replace(/&/g,"&amp;").replace(/</g,"&lt;");
+    w.document.write(`<html dir="rtl"><head><meta charset="utf-8"><title>Study report</title></head><body style="font-family:sans-serif;white-space:pre-wrap;line-height:1.6;padding:24px">${esc(text)}</body></html>`);
+    w.document.close(); w.focus(); w.print();
+  });
+  bar.appendChild(copyBtn); bar.appendChild(waBtn); bar.appendChild(prBtn);
+  wrap.appendChild(bar);
+
+  if (!d.wrong.length) {
+    wrap.appendChild(el("div", { class: "card", style: { color: "var(--good)", fontWeight: "700" } }, "🌟 لا توجد أخطاء · No mistakes in this period."));
+  }
+  for (const t of d.topics) {
+    const card = el("div", { class: "card", style: { marginBottom: "10px" } });
+    card.appendChild(el("div", { style: { fontWeight: "800", marginBottom: "8px" } }, `${TRAINING_TOPIC_AR[t] || t} · ${d.byTopic[t].length}`));
+    for (const e of d.byTopic[t]) {
+      const q = e.q;
+      const co = q.opts.find(o => o.id === q.correct);
+      const ch = e.lastChosen && q.opts.find(o => o.id === e.lastChosen);
+      const row = el("div", { style: { borderTop: "1px solid var(--border)", padding: "8px 0" } });
+      row.appendChild(el("div", { style: { fontWeight: "700", direction: "rtl", textAlign: "right" } }, `${e.lastCorrect ? "✅" : "❌"} ${q.ar}`));
+      row.appendChild(el("div", { class: "muted small" }, q.en));
+      if (ch) row.appendChild(el("div", { style: { fontSize: "12px", color: "#b91c1c", marginTop: "4px" } }, `✗ ${ch.en} · ${ch.ar}`));
+      row.appendChild(el("div", { style: { fontSize: "12px", color: "#15803d", marginTop: "2px" } }, `✔ ${co.en} · ${co.ar}`));
+      row.appendChild(el("div", { class: "muted small", style: { marginTop: "2px" } },
+        `${e.missed.length > 1 ? `أخطأت ${e.missed.length} مرات · missed ${e.missed.length}×` : `أخطأت في ${e.missed[0]} · missed ${e.missed[0]}`}${e.lastCorrect ? " — صحّحتها · fixed later" : ""}`));
+      card.appendChild(row);
+    }
+    wrap.appendChild(card);
+  }
+  const back = el("button", { class: "btn ghost", style: { marginBottom: "8px" } }, "← Training Tests");
+  back.addEventListener("click", () => go("training_dashboard"));
+  wrap.appendChild(back);
+  wrap.appendChild(btnBack());
   return wrap;
 };
 
@@ -31287,7 +31467,14 @@ routes.training_dashboard = function(u) {
     const top  = el("div", { style: { display: "flex", alignItems: "center", gap: "10px", marginBottom: "6px" } });
     top.appendChild(el("div", { style: { fontWeight: "700", flex: 1 } }, person.name));
     top.appendChild(el("div", { class: "chip" }, trainingLevelLabel(level)));
+    const rptBtn = el("button", { class: "btn secondary", style: { padding: "4px 10px", fontSize: "12px" } }, "📚 تقرير · Study report");
+    rptBtn.addEventListener("click", () => go("training_study_report", { staffId: person.id, name: person.name }));
+    top.appendChild(rptBtn);
     card.appendChild(top);
+    if (q && (q.retest_ids || []).length) {
+      card.appendChild(el("div", { class: "muted small", style: { marginBottom: "4px" } },
+        `🔁 إعادة اختبار · Re-test: ${q.retest_ids.length} ${q.status === "completed" ? `(صححها ${q.retest_fixed || 0} · fixed ${q.retest_fixed || 0})` : ""}`));
+    }
 
     if (!q) {
       card.appendChild(el("div", { class: "muted small" }, "لم يُنشأ اختبار · No quiz generated"));
