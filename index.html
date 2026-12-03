@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261203-337 -->
+<!-- CB_BUILD:20261203-342 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261203-337";
+  var BUILD = "20261203-342";
   (function() {
     function checkFresh() {
       try {
@@ -2196,7 +2196,19 @@ async function _mergeShardWrite(writes, docId, arrayName, localRows, affectedBra
     if (tomb.size) merged = _stripTomb(merged, tomb);
   } else {
     const kept = remoteRows.filter(r => !localBranches.has(r.branch));
-    merged = [...kept, ...localRows];
+    // Counterpoint-built rows (src "cp") are a snapshot rebuilt from the POS. A device still holding an OLDER build
+    // (stale cache / first sync) must never overwrite a NEWER build already in Firestore — that silently reverted
+    // November to its 22-Nov figures after it had been rebuilt. Per branch, the build with the newest `at` wins.
+    let localOut = localRows;
+    const cpAt = (rows, b) => rows.reduce((mx, r) => (r.src === "cp" && r.branch === b && r.at > mx ? r.at : mx), "");
+    const stale = new Set([...localBranches].filter(b => { const rAt = cpAt(remoteRows, b), lAt = cpAt(localRows, b); return rAt && lAt && rAt > lAt; }));
+    if (stale.size) {
+      localOut = localRows.filter(r => !(r.src === "cp" && stale.has(r.branch)));
+      localOut.push(...remoteRows.filter(r => r.src === "cp" && stale.has(r.branch)));
+      console.warn("Kept newer Counterpoint rows in", docId, "for", [...stale].join(","));
+    }
+    merged = [...kept.filter(r => !(r.src === "cp" && stale.has(r.branch))), ...localOut];
+    merged = [...new Map(merged.map((r, i) => [r.id || ("_" + i), r])).values()];
   }
   const doc = _sanitizeForFirestore({ [arrayName]: merged });
   const bytes = JSON.stringify(doc).length;
@@ -16297,7 +16309,10 @@ async function cpAutoRefreshSales(force) {
       await loadCpCatalog();
       const today = _cairoDate(new Date().toISOString());
       const months = [today.slice(0, 7)];
-      if (Number(today.slice(8, 10)) <= 3) { const d = new Date(today + "T00:00:00Z"); d.setUTCDate(0); months.push(d.toISOString().slice(0, 7)); }
+      // Last month: rebuild it until its Counterpoint rows were built AFTER the month ended (then it is final and stops changing).
+      { const d = new Date(today + "T00:00:00Z"); d.setUTCDate(0); const pm = d.toISOString().slice(0, 7);
+        const builtAt = (state.sales || []).reduce((mx, r) => ((r.date || "").startsWith(pm) && r.src === "cp" && (r.at || "") > mx ? r.at : mx), "");
+        if (Number(today.slice(8, 10)) <= 3 || (builtAt && builtAt < today.slice(0, 7) + "-01")) months.push(pm); }
       for (const mo of months) for (const br of ["maadi", "zawya", "ox"]) {
         try {
           const uploaded = (state.sales || []).filter(r => (r.date || "").startsWith(mo) && (r.branch || "").toLowerCase() === br && r.src !== "cp" && r.src !== "foodics").length;
@@ -19760,8 +19775,12 @@ routes.dashboard = function (u, params) {
   if (isHiddenBranch(branch)) branch = "maadi";
   // Multi-month range — default to latest available month (or current)
   const _defaultMonth = latestSalesMonth || (new Date()).toISOString().slice(0,7);
-  let monthFrom = (params && params.month) || _defaultMonth;
-  let monthTo   = (params && params.month) || _defaultMonth;
+  // Remember what the user picked: the page re-renders itself (auto-sync, Counterpoint refresh) and used to
+  // snap back to the latest month, so viewing Nov while Dec exists kept flipping to Dec.
+  const _sel = window._dashSel;
+  let monthFrom = (params && params.month) || (_sel && _sel.from) || _defaultMonth;
+  let monthTo   = (params && params.month) || (_sel && _sel.to)   || _defaultMonth;
+  if (!(params && params.branch) && _sel && _sel.branch && !isHiddenBranch(_sel.branch)) branch = _sel.branch;
 
   const nav = makeBranchPicker(["maadi","ox","zawya","events"], () => branch, b => { branch = b; eventCard.style.display = b === "events" ? "" : "none"; draw(); });
   secBranch.appendChild(nav);
@@ -19922,6 +19941,7 @@ routes.dashboard = function (u, params) {
   }
 
   function draw() {
+    window._dashSel = { branch, from: monthFrom, to: monthTo };
     // Recompute salesMonths in case new data was added
     const currentMonths = [...monthSet].sort();
 
