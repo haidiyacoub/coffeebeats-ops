@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261203-082 -->
+<!-- CB_BUILD:20261203-089 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261203-082";
+  var BUILD = "20261203-089";
   (function() {
     function checkFresh() {
       try {
@@ -7043,7 +7043,7 @@ routes.waste_new = function (u) {
     pickBox.innerHTML = "";
     const q = search.value.trim().toLowerCase();
     const stock = computeStock(branch);
-    const list = state.items.filter(i => i.active && (q === "" || i.name.toLowerCase().includes(q)));
+    const list = state.items.filter(i => i.active && (q === "" || cbMatch(i.name, q)));
     list.sort((a, b) => (a.id === itemId ? -1 : b.id === itemId ? 1 : 0));
     list.slice(0, 50).forEach(it => {
       const row = el("div", {
@@ -7260,18 +7260,21 @@ routes.waste_list = function (u) {
   }
 
   const list = el("div", { class: "list" });
+  const wasteSearch = el("input", { type: "search", placeholder: T("Search waste (item, reason, note, person…)","ابحث في الهدر (صنف، سبب، ملاحظة، شخص…)"), style: { marginBottom: "10px" } });
+  wrap.appendChild(wasteSearch);
   // Always show entries the viewer personally submitted, regardless of branch —
   // stale JWT claims (branches only refresh on token renewal) can otherwise hide
   // a user's own just-submitted entry from their own log.
   const mine = state.waste.filter(notHiddenBranchRow).filter(w => u.role === "owner" || u.role === "accountant" || w.by === u.id || (u.branches||[]).includes(w.branch))
-    .sort((a,b) => b.at.localeCompare(a.at)).slice(0, 200);
+    .sort((a,b) => b.at.localeCompare(a.at)).slice(0, 500);
   if (mine.length === 0) list.appendChild(el("div", { class: "muted" }, T("No entries yet.","لا توجد سجلات بعد.")));
   mine.sort((a, b) => String(a.branch || "").localeCompare(String(b.branch || "")) || b.at.localeCompare(a.at));
   let _lastBranch = null;
   for (const w of mine) {
     if (w.branch !== _lastBranch) {
       _lastBranch = w.branch;
-      list.appendChild(el("div", { style: { fontWeight: "700", textTransform: "capitalize", margin: "10px 0 4px" } }, "📍 " + (w.branch || "—")));
+      const _h = el("div", { style: { fontWeight: "700", textTransform: "capitalize", margin: "10px 0 4px" } }, "📍 " + (w.branch || "—"));
+      _h._isHdr = true; list.appendChild(_h);
     }
     const photoCount = (w.photos || []).length;
     const titleNode = el("div", { class: "title" });
@@ -7316,11 +7319,23 @@ routes.waste_list = function (u) {
       });
       rowActions.appendChild(btnRow);
     }
-    list.appendChild(el("div", { class: "row" }, [
+    const _wRow = el("div", { class: "row" }, [
       el("div", { class: "grow" }, growParts),
       rowActions,
-    ]));
+    ]);
+    _wRow._st = [w.item_name, w.reason, w.note, w.branch, w.by_name, w.date].filter(Boolean).join(" ");
+    list.appendChild(_wRow);
   }
+  wasteSearch.addEventListener("input", () => {
+    const q = wasteSearch.value; let hdr = null, any = false;
+    const flush = () => { if (hdr) hdr.style.display = any || !q.trim() ? "" : "none"; };
+    for (const c of [...list.children]) {
+      if (c._isHdr) { flush(); hdr = c; any = false; continue; }
+      if (c._st == null) continue;
+      const ok = cbMatch(c._st, q); c.style.display = ok ? "" : "none"; if (ok) any = true;
+    }
+    flush();
+  });
   wrap.appendChild(list);
   renderTrashSection(wrap, {
     arrKey: "waste", trashKey: "deleted_waste", entityLabel: T("Waste entry","سجل هدر"), canManage: u.role === "owner",
@@ -8007,7 +8022,7 @@ routes.snapshot_new = function (u) {
       ? T(`Expected stock already subtracts ${cpu.sales} Counterpoint sale(s) since the last count.`, `المخزون المتوقع يخصم ${cpu.sales} عملية بيع من Counterpoint منذ آخر جرد.`)
       : "";
     const q = search.value.trim().toLowerCase();
-    const items = state.items.filter(i => i.active && (q==="" || i.name.toLowerCase().includes(q)));
+    const items = state.items.filter(i => i.active && (q==="" || cbMatch(i.name, q)));
     for (const it of items) {
       const pre = stock[it.id] || 0;
       // Blank placeholder so barista can clearly see what they type (not the prefill).
@@ -8731,7 +8746,7 @@ routes.supplier_list = function (u) {
   function renderItemList() {
     refreshItems();
     itemList.innerHTML = "";
-    const filtered = items.filter(it => !searchQ || it.name.toLowerCase().includes(searchQ));
+    const filtered = items.filter(it => !searchQ || cbMatch(it.name, searchQ));
 
     if (mode === "bulk" && filtered.length > 0) {
       // Select-all / clear row
@@ -9262,7 +9277,7 @@ routes.inventory_prices = function (u) {
     const prices = invPriceMap();
     const items = (state.items || []).filter(it => it.active !== false)
       .filter(it => { if (!q) return true; const i = prices[it.id] || {};
-        return it.name.toLowerCase().includes(q) || (i.supplier || "").toLowerCase().includes(q) || catLabel(it.category).toLowerCase().includes(q); })
+        return cbMatch(`${it.name} ${i.supplier || ""} ${catLabel(it.category)}`, q); })
       .sort((a, b) => catLabel(a.category).localeCompare(catLabel(b.category)) || a.name.localeCompare(b.name));
     const noPrice = items.filter(it => !(prices[it.id] || {}).price).length;
     const held = items.filter(it => (prices[it.id] || {}).flagged).length;
@@ -9444,7 +9459,7 @@ routes.items_list = function (u) {
     list.innerHTML = "";
     const q = search.value.trim().toLowerCase();
     const sorted = [...(state.items || [])].sort((a, b) => a.name.localeCompare(b.name));
-    const filtered = sorted.filter(it => !q || it.name.toLowerCase().includes(q) || (it.category || "").includes(q));
+    const filtered = sorted.filter(it => !q || cbMatch(`${it.name} ${it.category || ""}`, q));
     if (!filtered.length) {
       list.appendChild(el("div", { class: "muted", style: { padding: "24px", textAlign: "center" } }, T("No items found.","لم يتم العثور على أصناف.")));
       return;
@@ -9705,11 +9720,9 @@ routes.purchase_new = function (u) {
         const pick = el("select", {});
         const fillPick = () => {
           const q = (itemSearch.value || "").trim().toLowerCase();
-          const words = q.split(/\s+/).filter(Boolean);
           const shown = activeItems.filter(i => {
             if (i.id === ln.inv_item_id) return true;
-            const hay = `${i.name} ${i.unit} ${i.category || ""}`.toLowerCase();
-            return words.every(w => hay.includes(w));
+            return cbMatch(`${i.name} ${i.unit} ${i.category || ""}`, q);
           });
           pick.innerHTML = "";
           const n = shown.filter(i => i.id !== ln.inv_item_id).length;
@@ -10406,7 +10419,7 @@ routes.purchase_no_receipt_report = function (u) {
 const CB_SEARCH_GROUPS = [
   // supplies & packaging
   ["napkin", "napkins", "tissue", "tissues", "serviette", "مناديل", "منديل", "manadeel", "mandeel", "mandil", "kleenex", "كلينكس"],
-  ["stirrer", "stirrers", "stir stick", "stick", "تقليب", "قلابه", "قلابات", "محرك", "مقلب", "اعواد تقليب", "عيدان", "عود", "ملعقة تقليب", "stirrer sticks"],
+  ["stirrer", "stirrers", "stir stick", "stick", "ستيرر", "ستيررز", "ستيرير", "ستيرار", "ستيرارز", "ستيرر", "ستير", "ستررر", "استيرر", "استرر", "ستراير", "تقليب", "قلابه", "قلابات", "محرك", "مقلب", "اعواد تقليب", "عيدان", "عود", "ملعقة تقليب", "stirrer sticks"],
   ["sugar", "sugars", "سكر", "سكري", "sukkar", "sokkar", "sugar sachet", "سكر دايت", "diet sugar", "stevia", "ستيفيا"],
   ["cup", "cups", "كوب", "اكواب", "كباية", "كبايه", "كبايات", "koob", "akwab", "paper cup", "كوب ورق"],
   ["lid", "lids", "غطاء", "غطا", "اغطيه", "اغطية", "غطيان", "ghata"],
@@ -10557,6 +10570,14 @@ function cbAliasText(text) {
   const extra = [];
   for (const g of _cbAliasIndex) if (g.tests.some(f => f(t))) extra.push(g.members.join(" "));
   return extra.length ? t + " " + extra.join(" ") : t;
+}
+
+// True when every word typed in `q` is found in `text`, including English/Arabic/Arabizi synonyms.
+function cbMatch(text, q) {
+  const terms = cbNormSearch(q).trim().split(/\s+/).filter(Boolean);
+  if (!terms.length) return true;
+  const t = cbAliasText(text);
+  return terms.every(x => t.includes(x));
 }
 
 // Full-screen image viewer: tap a receipt to see it full size, then pinch / wheel / double-tap to zoom and drag to pan.
@@ -10880,14 +10901,24 @@ routes.petty_cash = function (u) {
   // from the full ledger so it always reconciles to the headline figure.
   const runningById = {};
   pettyCashLedger().forEach(p => { runningById[p.id] = p.running_balance; });
-  const rows = state.petty_cash
+  const _pcAllRows = state.petty_cash
     .filter(p => p.type !== "salary" && p.type !== "penalty")
-    .sort((x,y) => (y.at || "").localeCompare(x.at || ""))
-    .slice(0, 30);
+    .sort((x,y) => (y.at || "").localeCompare(x.at || ""));
   card.appendChild(el("div", { class: "hr" }));
+  const pcSearch = el("input", { type: "search", placeholder: T("Search petty cash (item, note, person, amount…)","ابحث في العهدة (صنف، ملاحظة، شخص، مبلغ…)"), style: { marginBottom: "10px" } });
+  card.appendChild(pcSearch);
+  const pcLedgerBox = el("div", {});
+  card.appendChild(pcLedgerBox);
+  function drawPcLedger() {
+    pcLedgerBox.innerHTML = "";
+    const _q = pcSearch.value.trim();
+    const rows = _q
+      ? _pcAllRows.filter(r => cbMatch([r.note, r.type, r.branch, r.by_name, r.by, r.date, String(Math.abs(r.amount || 0))].filter(Boolean).join(" "), _q))
+      : _pcAllRows.slice(0, 30);
   if (rows.length === 0) {
-    card.appendChild(el("div", { class: "muted small" }, T("No entries yet.","لا توجد سجلات بعد.")));
+    pcLedgerBox.appendChild(el("div", { class: "muted small" }, _q ? T("No matching entries.","لا توجد نتائج.") : T("No entries yet.","لا توجد سجلات بعد.")));
   } else {
+    if (_q) pcLedgerBox.appendChild(el("div", { class: "muted small", style: { marginBottom: "6px" } }, T(`${rows.length} entr${rows.length === 1 ? "y" : "ies"} · total ${money(rows.reduce((a, r) => a + (r.amount || 0), 0))}`, `${rows.length} سجل · الإجمالي ${money(rows.reduce((a, r) => a + (r.amount || 0), 0))}`)));
     const _pcClose = monthCloseData(pettyCashLedger());
     const _pcEls = [];
     for (const r of rows) {
@@ -10911,8 +10942,11 @@ routes.petty_cash = function (u) {
         ]),
       ]) });
     }
-    for (const e of withMonthCloseLines(_pcEls, _pcClose)) card.appendChild(e);
+    for (const e of (_q ? _pcEls.map(x => x.el) : withMonthCloseLines(_pcEls, _pcClose))) pcLedgerBox.appendChild(e);
   }
+  }
+  pcSearch.addEventListener("input", drawPcLedger);
+  drawPcLedger();
   wrap.appendChild(card);
   wrap.appendChild(btnBack());
 
@@ -15469,7 +15503,7 @@ routes.counterpoint_stock = function (u) {
       table.innerHTML = ""; foot.innerHTML = "";
       table.appendChild(headRow);
       const f = q.trim().toLowerCase();
-      const list = (diffOnly ? bad : matched).filter(r => !f || r.name.toLowerCase().includes(f))
+      const list = (diffOnly ? bad : matched).filter(r => !f || cbMatch(r.name, f))
         .sort((a, b) => (b.unitDiff ? 1 : 0) - (a.unitDiff ? 1 : 0) || Math.abs(b.ops - b.cp) - Math.abs(a.ops - a.cp) || a.name.localeCompare(b.name));
       if (!list.length) table.appendChild(el("div", { class: "muted", style: { padding: "14px 12px" } }, diffOnly && !f ? "🎉 Everything agrees." : "No items."));
       list.forEach((r, i) => table.appendChild(el("div", { style: { display: "grid", gridTemplateColumns: COLS, gap: "8px", alignItems: "center",
