@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261202-348 -->
+<!-- CB_BUILD:20261203-047 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261202-348";
+  var BUILD = "20261203-047";
   (function() {
     function checkFresh() {
       try {
@@ -6026,8 +6026,8 @@ const ROLE_ACCESS = {
   barista: ["home","my_id","waste_new","waste_list","roster","handbook","shift_close_new","cleaning_log_new","leave_new","leave_list","my_scorecard","my_jd","my_hr","leaderboard","notifications","suggestions",
             "my_training","training_quiz_take","app_guide"],
   // Zawya-only support roles — minimal access: home screen + own profile
-  manager: ["home","my_id","users","leave_new","leave_list","my_hr","handbook","notifications","suggestions","app_guide"],
-  helper:  ["home","my_id","users","handbook","notifications","suggestions","app_guide"],
+  manager: ["home","my_id","users","roster","leave_new","leave_list","my_hr","handbook","notifications","suggestions","app_guide"],
+  helper:  ["home","my_id","users","roster","handbook","notifications","suggestions","app_guide"],
 
 };
 function canAccess(routeName, u) {
@@ -6779,6 +6779,7 @@ routes.home = function (u) {
 
   // ── Manager / Helper (Zawya only): handbook only ──
   if (u.role === "manager" || u.role === "helper") {
+    tiles.appendChild(tile("📅", "Weekly Schedule", "Shifts by day · read only", () => go("roster")));
     tiles.appendChild(tile("📖", "Barista Handbook", "Recipes & drink guide", () => go("handbook")));
     tiles.appendChild(tile("📱", "App Guide", "How to use this app (EN + AR)", () => go("app_guide")));
     tiles.appendChild(_notifTile());
