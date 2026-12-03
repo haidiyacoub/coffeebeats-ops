@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261203-047 -->
+<!-- CB_BUILD:20261203-068 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261203-047";
+  var BUILD = "20261203-068";
   (function() {
     function checkFresh() {
       try {
@@ -10139,7 +10139,8 @@ routes.purchase_list = function (u) {
       T("📋 No-receipt purchases report","📋 تقرير المشتريات بدون فاتورة")));
   }
   const list = el("div", { class: "list" });
-  const visible = state.purchases.filter(notHiddenBranchRow).filter(p => u.role === "owner" || u.role === "accountant" || p.by === u.id || (u.branches||[]).includes(p.branch))
+  // Zawya purchases stay listed after the Dec 1 hide switch: they were paid from petty cash and still count there.
+  const visible = state.purchases.filter(p => u.role === "owner" || u.role === "accountant" || p.by === u.id || (u.branches||[]).includes(p.branch))
     .sort((a,b) => b.at.localeCompare(a.at));
   state.deleted_purchases = state.deleted_purchases || [];
 
@@ -10191,13 +10192,16 @@ routes.purchase_list = function (u) {
   const purchaseText = (p) => [p.supplier, p.branch, p.note, p.paid_by, p.by_name,
     ...(p.lines || []).map(l => [l.item_name, l.description, l.note].filter(Boolean).join(" "))
   ].filter(Boolean).join(" ").toLowerCase();
+  // Latin <-> Arabic search aliases, so "ritual" finds "ريتوال" rows (and the reverse).
+  const _SEARCH_ALIASES = [[/ريتوال|ريتشوال|ritual/, "ritual ريتوال"], [/زاوية|zawya/, "zawya زاوية"], [/المعادي|maadi/, "maadi المعادي"]];
+  const purchaseTextAl = (p) => { const t = purchaseText(p); return t + " " + _SEARCH_ALIASES.filter(([re]) => re.test(t)).map(x => x[1]).join(" "); };
   function draw() {
     list.innerHTML = "";
     const terms = searchIn.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
     const mo = monthIn.value;
     const filtering = terms.length || mo;
     let rows = visible.filter(p => (!mo || (p.date || (p.at||"").slice(0,10)).slice(0,7) === mo)
-      && (!terms.length || terms.every(t => purchaseText(p).includes(t))));
+      && (!terms.length || terms.every(t => purchaseTextAl(p).includes(t))));
     const total = rows.length;
     if (!filtering) rows = rows.slice(0, 200);
     countEl.textContent = filtering
@@ -10210,7 +10214,7 @@ routes.purchase_list = function (u) {
           p.no_receipt ? el("span", { class: "pill", style: { background: "var(--warn)", color: "#fff", marginLeft: "6px" } }, T("No receipt","بدون فاتورة")) : null,
           p.split_group ? el("span", { class: "pill", style: { background: "var(--accent)", color: "#fff", marginLeft: "6px" } }, T(`Shared · ${p.split_pct}%`, `مشتركة · ${p.split_pct}%`)) : null]),
         el("div", { class: "sub" }, T(
-          `${p.branch || "—"} · ${p.date} · ${p.lines.length} line(s) · ${p.paid_by}${p.split_group && !isHiddenBranch(p.split_with) ? ` · split with ${p.split_with}` : ""}`,
+          `${p.branch || "—"} · ${p.date} · ${p.lines.length} line(s) · ${p.paid_by}${p.split_group ? ` · split with ${p.split_with}` : ""}`,
           `${p.branch || "—"} · ${p.date} · ${p.lines.length} بند · ${p.paid_by}${p.split_group ? ` · مقسومة مع ${p.split_with}` : ""}`)),
         el("div", { class: "sub" }, T(`by ${p.by_name} · ${fmtDate(p.at)}`, `بواسطة ${p.by_name} · ${fmtDate(p.at)}`)),
       ]),
@@ -10397,6 +10401,57 @@ routes.purchase_no_receipt_report = function (u) {
   }
 };
 
+// Full-screen image viewer: tap a receipt to see it full size, then pinch / wheel / double-tap to zoom and drag to pan.
+function openImageViewer(src) {
+  const ov = document.createElement("div");
+  ov.style.cssText = "position:fixed;inset:0;z-index:100000;background:rgba(0,0,0,.94);overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none";
+  const img = document.createElement("img");
+  img.src = src; img.draggable = false;
+  img.style.cssText = "position:absolute;left:50%;top:50%;max-width:100vw;max-height:100vh;transform-origin:0 0;will-change:transform";
+  let sc = 1, tx = 0, ty = 0, bw = 0, bh = 0;
+  const apply = () => { img.style.transform = `translate(${tx}px,${ty}px) scale(${sc})`; };
+  const fit = () => { bw = img.clientWidth; bh = img.clientHeight; sc = 1; tx = -bw / 2; ty = -bh / 2; apply(); };
+  img.onload = fit;
+  const zoomAt = (cx, cy, ns) => { // keep the point under (cx,cy) fixed
+    ns = Math.min(8, Math.max(1, ns));
+    const ox = cx - window.innerWidth / 2, oy = cy - window.innerHeight / 2;
+    tx = ox - (ox - tx) * (ns / sc); ty = oy - (oy - ty) * (ns / sc); sc = ns;
+    if (sc === 1) { tx = -bw / 2; ty = -bh / 2; }
+    apply();
+  };
+  const pts = new Map(); let lastDist = 0, moved = false, lastTap = 0;
+  ov.addEventListener("pointerdown", e => { pts.set(e.pointerId, [e.clientX, e.clientY]); ov.setPointerCapture(e.pointerId); moved = false; lastDist = 0; });
+  ov.addEventListener("pointermove", e => {
+    if (!pts.has(e.pointerId)) return;
+    const prev = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
+    if (pts.size === 2) {
+      const [a, b] = [...pts.values()]; const d = Math.hypot(a[0] - b[0], a[1] - b[1]);
+      if (lastDist) zoomAt((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, sc * d / lastDist);
+      lastDist = d; moved = true;
+    } else if (pts.size === 1 && sc > 1) {
+      tx += e.clientX - prev[0]; ty += e.clientY - prev[1]; apply(); moved = true;
+    }
+  });
+  const up = e => { pts.delete(e.pointerId); lastDist = 0; };
+  ov.addEventListener("pointerup", e => {
+    const wasMove = moved; up(e);
+    if (wasMove || e.target.tagName === "BUTTON" || e.target.tagName === "A") return;
+    const now = Date.now();
+    if (now - lastTap < 300) { zoomAt(e.clientX, e.clientY, sc > 1 ? 1 : 3); lastTap = 0; } else lastTap = now;
+  });
+  ov.addEventListener("pointercancel", up);
+  ov.addEventListener("wheel", e => { e.preventDefault(); zoomAt(e.clientX, e.clientY, sc * (e.deltaY < 0 ? 1.2 : 1 / 1.2)); }, { passive: false });
+  const close = () => { ov.remove(); document.removeEventListener("keydown", onKey); };
+  const onKey = e => { if (e.key === "Escape") close(); };
+  document.addEventListener("keydown", onKey);
+  const bar = "position:fixed;top:12px;padding:10px 14px;border-radius:10px;border:0;background:rgba(255,255,255,.9);color:#222;font:600 15px system-ui;text-decoration:none;z-index:2";
+  const x = document.createElement("button"); x.textContent = "✕ " + T("Close", "إغلاق"); x.style.cssText = bar + ";right:12px"; x.onclick = close;
+  const open = document.createElement("a"); open.textContent = T("Open original ↗", "فتح الأصل ↗"); open.href = src; open.target = "_blank"; open.rel = "noopener"; open.style.cssText = bar + ";left:12px";
+  const hint = document.createElement("div"); hint.textContent = T("Pinch or double-tap to zoom · drag to move", "قرّب بإصبعين أو انقر مرتين للتكبير · اسحب للتحريك");
+  hint.style.cssText = "position:fixed;bottom:14px;left:0;right:0;text-align:center;color:#ddd;font:13px system-ui;pointer-events:none";
+  ov.append(img, x, open, hint);
+  document.body.appendChild(ov);
+}
 async function showPurchase(p) {
   // Receipt attachments (images and/or PDFs): prefer the local copy on this device,
   // fall back to the cloud URL so other devices can see them too.
@@ -10418,7 +10473,8 @@ async function showPurchase(p) {
   const attachEls = attachments.map(a => a.pdf
     ? el("a", { href: a.src, target: "_blank", rel: "noopener", class: "btn secondary", style: { display: "block", marginBottom: "8px", textAlign: "center" } },
         `📄 ${T("Open PDF","فتح PDF")}${a.name ? ` — ${a.name}` : ""}`)
-    : el("img", { src: a.src, class: "thumb", style: { width: "100%", height: "auto", maxHeight: "420px", objectFit: "contain", marginBottom: "8px" } }));
+    : el("img", { src: a.src, class: "thumb", title: T("Tap to view full size","اضغط للعرض بالحجم الكامل"), onClick: () => openImageViewer(a.src),
+        style: { width: "100%", height: "auto", maxHeight: "420px", objectFit: "contain", marginBottom: "8px", cursor: "zoom-in" } }));
   openSheet(el("div", {}, [
     el("h2", {}, T(`Purchase — ${p.supplier}`, `مشترى — ${p.supplier}`)),
     el("div", { class: "muted" }, `${p.branch} · ${p.date} · ${p.paid_by} · ${money(p.total)}`),
