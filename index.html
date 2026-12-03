@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261203-105 -->
+<!-- CB_BUILD:20261203-135 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261203-105";
+  var BUILD = "20261203-135";
   (function() {
     function checkFresh() {
       try {
@@ -883,13 +883,15 @@ const BRANCH_LABELS = { maadi: "Maadi", zawya: "Zawya (archive)", ox: "OX" };
 // From 2026-12-01 Zawya is hidden everywhere in the app (Haïdi, 2026-11-30: "I don't want to see Zawya
 // anywhere"). Its records stay in Firestore untouched — nothing deleted or re-keyed — they are just no
 // longer shown, offered in pickers, or counted in dashboards/P&L. Remove this switch to bring it back.
+// EXCEPTION (Haïdi, 2026-12-03): expense records (overheads, purchases, waste, petty cash/bank/personal-funds
+// text, salary payouts, Data Management) are never hidden — Zawya expenses must stay visible in the system.
 const ZAWYA_HIDDEN_FROM = "2026-12-01";
 function zawyaHidden() { return _brToday() >= ZAWYA_HIDDEN_FROM; }
 function isHiddenBranch(b) { return zawyaHidden() && canonBranch(b) === "zawya"; }
 function shownBranches(list) { return (list || []).filter(b => !isHiddenBranch(b)); }
 function notHiddenBranchRow(r) { return !r || !isHiddenBranch(r.branch); }
 // Strip "(zawya)" style branch tags out of free-text labels once Zawya is hidden.
-function hideZawyaText(t) { return zawyaHidden() ? String(t == null ? "" : t).replace(/\s*\(zawya\)/gi, "").replace(/\bzawya\s*/gi, "") : t; }
+function hideZawyaText(t) { return t; } // expenses/ledger text keeps its Zawya wording (Haïdi, 2026-12-03)
 function hasVenueShare(b) { b = String(b || "").toLowerCase(); return b === "zawya" || b === "ox"; }
 function canonBranch(raw) {
   const s = String(raw || "").trim().toLowerCase();
@@ -6298,7 +6300,6 @@ routes.data_management = function (u) {
       for (const r of (state[t.key] || [])) {
         if (hideTest && r.is_test) continue;
         const date = _dmISO(t.dateOf(r));
-        if (!notHiddenBranchRow(r)) continue;
         const day = _dmDay(date);
         if (fromDate && day && day < fromDate) continue;
         if (toDate && day && day > toDate) continue;
@@ -7265,7 +7266,7 @@ routes.waste_list = function (u) {
   // Always show entries the viewer personally submitted, regardless of branch —
   // stale JWT claims (branches only refresh on token renewal) can otherwise hide
   // a user's own just-submitted entry from their own log.
-  const mine = state.waste.filter(notHiddenBranchRow).filter(w => u.role === "owner" || u.role === "accountant" || w.by === u.id || (u.branches||[]).includes(w.branch))
+  const mine = state.waste.filter(w => u.role === "owner" || u.role === "accountant" || w.by === u.id || (u.branches||[]).includes(w.branch))
     .sort((a,b) => b.at.localeCompare(a.at)).slice(0, 500);
   if (mine.length === 0) list.appendChild(el("div", { class: "muted" }, T("No entries yet.","لا توجد سجلات بعد.")));
   mine.sort((a, b) => String(a.branch || "").localeCompare(String(b.branch || "")) || b.at.localeCompare(a.at));
@@ -10336,7 +10337,7 @@ routes.purchase_no_receipt_report = function (u) {
 
   function draw() {
     body.innerHTML = "";
-    const flagged = state.purchases.filter(p => p.no_receipt && notTest(p) && notHiddenBranchRow(p) &&
+    const flagged = state.purchases.filter(p => p.no_receipt && notTest(p) &&
       (!month || p.date.slice(0,7) === month))
       .sort((a,b) => b.at.localeCompare(a.at));
 
@@ -10346,13 +10347,12 @@ routes.purchase_no_receipt_report = function (u) {
     const byBranch = { maadi: 0, zawya: 0 };
     let grandTotal = 0;
     for (const p of flagged) {
-      if (isHiddenBranch(p.branch)) continue;
       byBranch[p.branch] = (byBranch[p.branch] || 0) + (Number(p.total) || 0);
       grandTotal += Number(p.total) || 0;
     }
     totalsCard.appendChild(el("div", { style: { display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: "8px" } }, [
       el("div", {}, [ el("div", { class: "muted small" }, "🏠 Maadi"), el("div", { style: { fontSize: "18px", fontWeight: "700" } }, money(byBranch.maadi || 0)) ]),
-      el("div", {}, [ el("div", { class: "muted small" }, "🏢 OX"), el("div", { style: { fontSize: "18px", fontWeight: "700" } }, money((byBranch.ox || 0) + (zawyaHidden() ? 0 : (byBranch.zawya || 0)))) ]),
+      el("div", {}, [ el("div", { class: "muted small" }, "🏢 OX"), el("div", { style: { fontSize: "18px", fontWeight: "700" } }, money((byBranch.ox || 0) + (byBranch.zawya || 0))) ]),
       el("div", {}, [ el("div", { class: "muted small" }, T("Total","الإجمالي")), el("div", { style: { fontSize: "18px", fontWeight: "700", color: "var(--warn)" } }, money(grandTotal)) ]),
     ]));
     totalsCard.appendChild(el("div", { class: "muted small", style: { marginTop: "6px" } }, T(`${flagged.length} purchase(s)`, `${flagged.length} مشترى`)));
@@ -11679,7 +11679,7 @@ routes.salaries = function (u) {
       for (const r of paidThis) {
         const row = el("div", { class: "kv", style: { alignItems: "center" } }, [
           el("div", { class: "k" }, [
-            el("div", {}, `${r.recipient || "—"} · ${r.month || ""} · ${isHiddenBranch(r.branch) ? "" : (r.branch || "")}`),
+            el("div", {}, `${r.recipient || "—"} · ${r.month || ""} · ${r.branch || ""}`),
             el("div", { class: "muted small" }, `${fmtDate(r.at)} · by ${r.by_name || r.by || "—"}${r.note ? " · " + r.note : ""}`),
           ]),
           el("div", { class: "v" }, money(r.amount)),
@@ -14995,7 +14995,6 @@ routes.overhead_log_new = function (u) {
   const mine = state.overheads
     .filter(o => ((o.month || (o.date || "").slice(0, 7)) === month) && !isRecurringOverheadCat(o.category))
     .filter(o => u.role !== "head_barista" || myBranches.includes(o.branch))
-    .filter(notHiddenBranchRow)
     .slice()
     .sort((a, b) => (b.at || b.date || "").localeCompare(a.at || a.date || ""));
 
