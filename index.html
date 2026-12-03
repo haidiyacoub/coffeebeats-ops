@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261203-068 -->
+<!-- CB_BUILD:20261203-082 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261203-068";
+  var BUILD = "20261203-082";
   (function() {
     function checkFresh() {
       try {
@@ -10192,12 +10192,10 @@ routes.purchase_list = function (u) {
   const purchaseText = (p) => [p.supplier, p.branch, p.note, p.paid_by, p.by_name,
     ...(p.lines || []).map(l => [l.item_name, l.description, l.note].filter(Boolean).join(" "))
   ].filter(Boolean).join(" ").toLowerCase();
-  // Latin <-> Arabic search aliases, so "ritual" finds "ريتوال" rows (and the reverse).
-  const _SEARCH_ALIASES = [[/ريتوال|ريتشوال|ritual/, "ritual ريتوال"], [/زاوية|zawya/, "zawya زاوية"], [/المعادي|maadi/, "maadi المعادي"]];
-  const purchaseTextAl = (p) => { const t = purchaseText(p); return t + " " + _SEARCH_ALIASES.filter(([re]) => re.test(t)).map(x => x[1]).join(" "); };
+  const purchaseTextAl = (p) => cbAliasText(purchaseText(p));
   function draw() {
     list.innerHTML = "";
-    const terms = searchIn.value.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const terms = cbNormSearch(searchIn.value.trim()).split(/\s+/).filter(Boolean);
     const mo = monthIn.value;
     const filtering = terms.length || mo;
     let rows = visible.filter(p => (!mo || (p.date || (p.at||"").slice(0,10)).slice(0,7) === mo)
@@ -10400,6 +10398,166 @@ routes.purchase_no_receipt_report = function (u) {
     body.appendChild(listCard);
   }
 };
+
+// ── Bilingual search ─────────────────────────────────────────────────────────
+// Type an English word (or Arabizi like "manadeel") and find Arabic-written records, and the reverse.
+// Each group lists the same thing in English, Arabic (common spellings) and Arabizi. If a record's text
+// contains ANY member, every member is added to the searchable text. Add new words here as needed.
+const CB_SEARCH_GROUPS = [
+  // supplies & packaging
+  ["napkin", "napkins", "tissue", "tissues", "serviette", "مناديل", "منديل", "manadeel", "mandeel", "mandil", "kleenex", "كلينكس"],
+  ["stirrer", "stirrers", "stir stick", "stick", "تقليب", "قلابه", "قلابات", "محرك", "مقلب", "اعواد تقليب", "عيدان", "عود", "ملعقة تقليب", "stirrer sticks"],
+  ["sugar", "sugars", "سكر", "سكري", "sukkar", "sokkar", "sugar sachet", "سكر دايت", "diet sugar", "stevia", "ستيفيا"],
+  ["cup", "cups", "كوب", "اكواب", "كباية", "كبايه", "كبايات", "koob", "akwab", "paper cup", "كوب ورق"],
+  ["lid", "lids", "غطاء", "غطا", "اغطيه", "اغطية", "غطيان", "ghata"],
+  ["straw", "straws", "شاليمو", "شفاط", "شفاطات", "ماصه", "ماصة", "shalimo"],
+  ["bag", "bags", "كيس", "اكياس", "شنطه", "شنط", "كياس", "kis", "akyas", "shanta", "shonat"],
+  ["packaging", "package", "packing", "wrap", "تغليف", "تعبئه", "تعبئة", "اطباق", "plates", "plate", "طبق", "ta3leef"],
+  ["paper", "ورق", "waraq", "ورقه", "ورق قهوه", "roll", "رول", "paper roll"],
+  ["gloves", "glove", "قفاز", "قفازات", "جوانتي", "جوانتيات", "جونتي", "guanti"],
+  ["trash bag", "garbage", "زباله", "زبالة", "اكياس زباله", "كيس زباله"],
+  ["soap", "detergent", "detergents", "cleaning", "cleaner", "منظفات", "منظف", "صابون", "صابونه", "صايون", "تنظيف", "غسيل", "sabon", "clorox", "كلوروكس", "dettol", "ديتول", "fairy", "فيري"],
+  ["sponge", "اسفنج", "سفنجه", "ليفه", "ليفة", "esfenj"],
+  ["uniform", "uniforms", "يونيفورم", "يونيفروم", "زي", "uniforme"],
+  ["printing", "print", "printed", "طباعه", "طباعة", "tabaa"],
+  ["menu", "منيو", "menus", "قايمه", "قائمة"],
+  ["equipment", "equipments", "معدات", "اجهزه", "اجهزة", "ادوات", "tools"],
+  ["machine", "machines", "ماكينه", "ماكينة", "makina", "makena", "مكنه"],
+  ["maintenance", "repair", "repairs", "fix", "صيانه", "صيانة", "تصليح", "اصلاح", "seyana"],
+  ["transport", "transportation", "delivery", "shipping", "نقل", "توصيل", "وتوصيل", "شحن", "tawseel", "tawsil", "naql", "uber", "اوبر", "careem", "كريم", "inDrive", "انديف"],
+  ["wholesale", "الجمله", "جمله", "gomla", "ground floor"],
+  ["market", "ماركت", "supermarket", "super market", "سوبر ماركت", "سوبر", "hypermarket", "هايبر"],
+  ["bakery", "بيكري", "مخبز", "فرن", "فرن عيش", "bakary"],
+  ["spices", "spice", "عطاره", "عطارة", "عطار", "3attara", "attara", "attar"],
+  ["receipt", "invoice", "bill", "فاتوره", "فاتورة", "ايصال", "إيصال", "fatoora", "fatura"],
+  ["return", "returned", "refund", "مرتجع", "ارتجاع", "مرتجعات", "mortaga3"],
+  ["adjustment", "adjust", "correction", "تعديل", "تصحيح", "ta3deel"],
+  // coffee & drinks
+  ["coffee", "قهوه", "قهوة", "ahwa", "kahwa", "بن", "bunn", "ban", "beans", "coffee beans", "بن محمص"],
+  ["espresso", "اسبرسو", "الاسبرسو", "اسبريسو", "إسبريسو", "إسبرسو", "ispresso"],
+  ["turkish", "تركي", "turki", "تركى", "turkish coffee", "قهوه تركي"],
+  ["decaf", "ديكاف", "منزوع الكافيين", "decaffeinated"],
+  ["tea", "شاي", "shai", "shay", "chai", "تي"],
+  ["mint", "نعناع", "na3na3", "naanaa", "nana"],
+  ["lemon", "ليمون", "lamoon", "laymoon", "limon", "lime", "لايم"],
+  ["anise", "يانسون", "yansoon", "yanson"],
+  ["cloves", "clove", "قرنفل", "qaranfal", "qaranful"],
+  ["cinnamon", "قرفه", "قرفة", "erfa", "qerfa"],
+  ["ginger", "زنجبيل", "ganzabeel", "zangabeel"],
+  ["matcha", "ماتشا", "ماتشه"],
+  ["water", "مياه", "ميه", "مايه", "ماء", "mya", "maya", "moya", "meyah", "mayya", "بيوفانا", "biovana", "اكوا", "aqua", "نستله", "nestle", "نسله", "حياه"],
+  ["juice", "عصير", "عصاير", "aseer", "3aseer"],
+  ["soda", "صودا", "soda water", "gazoza", "غازي", "مشروب غازي"],
+  ["ice", "ثلج", "talg", "تلج"],
+  // dairy
+  ["milk", "لبن", "حليب", "laban", "haleeb", "halib", "الحليب", "اللبن", "وحليب", "لبنه", "dairy", "البان", "ألبان"],
+  ["full cream", "full fat", "كامل الدسم", "كامل", "فل كريم"],
+  ["skimmed", "skim", "low fat", "خالي الدسم", "خالى الدسم", "قليل الدسم", "دايت", "light", "لايت", "ديت"],
+  ["condensed", "condensed milk", "مكثف", "لبن مكثف", "حليب مكثف", "makasaf", "mukassaf"],
+  ["oat", "oats", "شوفان", "shofan", "oat milk", "حليب الشوفان"],
+  ["coconut", "جوز هند", "جوز الهند", "kokonut", "hindi", "coconut milk"],
+  ["almond", "لوز", "loz", "حليب اللوز"],
+  ["cream", "كريمه", "كريمة", "كريم", "whipping cream", "whipped cream", "كريمه خفق", "كريمة خفق", "kreema"],
+  ["cheese", "جبنه", "جبنة", "جبن", "gebna", "gebna roumi", "رومي", "roumy", "rumi", "romy", "roomy", "كاتشاب"],
+  ["butter", "زبده", "زبدة", "zebda", "zebdah"],
+  ["yogurt", "yoghurt", "زبادي", "zabadi", "زباده"],
+  ["eggs", "egg", "بيض", "beid", "bayd", "baid"],
+  ["honey", "عسل", "3asal", "asal", "عسل نحل"],
+  ["dina", "دينا", "dina farms", "مزارع دينا", "مزارع"],
+  ["lamar", "لمار", "lamaar", "lemar"],
+  ["juhayna", "جهينه", "جهينة", "juhaina", "gohayna", "juhayna"],
+  ["almarai", "مراعي", "al marai", "marai"],
+  ["labanita", "لبنيتا", "labbanita", "lebnita"],
+  ["jet", "جيت", "jet", "jet foods", "جيت فودز"],
+  ["banda", "بنده", "panda", "panda market"],
+  ["ritual", "rituals", "ريتوال", "ريتشوال", "شركة ريتوال", "ritual coffee"],
+  ["quanta", "كوانتا", "kwanta", "kuanta"],
+  ["halo", "هيلو", "هالو", "هايم", "halo bar", "هيلو بار"],
+  ["cesar", "caesar", "سيزار", "قيصر", "cesar sauce"],
+  ["snickers", "سنيكرز", "snikerz"],
+  ["oh", "اوه", "oh yes", "اوه يس"],
+  ["rayah", "رايه", "راية", "raya"],
+  ["saqr", "صقر", "sakr", "saker"],
+  ["abu auf", "ابو عوف", "ابوعوف", "abou ouf", "abu ouf", "عوف"],
+  ["zawya", "زاويه", "زاوية", "الزاويه", "zawia", "zaweya", "ox", "اوكس"],
+  ["maadi", "المعادي", "معادي", "el maadi", "ma3adi", "الماعدي"],
+  ["tagamoa", "التجمع", "tagamo3", "new cairo", "التجمع الخامس", "القاهره الجديده"],
+  ["downtown", "وسط البلد", "wust el balad", "wasat elbalad"],
+  ["takeaway", "take away", "take-away", "تيك واي", "تيك اواي", "tikaway", "takeway"],
+  // food
+  ["cookies", "cookie", "كوكيز", "كوكي", "بسكويت", "biscuit", "biscuits", "bascot"],
+  ["croissant", "croissants", "كراوسون", "كرواسون", "كروسان", "kroasan", "كراسون"],
+  ["sandwich", "sandwiches", "ساندوتش", "ساندويتش", "سندوتش", "sandwitch", "sando"],
+  ["bread", "عيش", "خبز", "3esh", "aish", "toast", "توست", "عيش توست", "فينو", "fino", "baguette", "باجيت"],
+  ["chocolate", "choc", "شوكولاته", "شوكولاتة", "شيكولاته", "شيكولاتة", "choco", "شوكلاته", "كاكاو", "cocoa", "cacao"],
+  ["vanilla", "فانيليا", "فانيلا", "vanila", "faneelya"],
+  ["caramel", "كراميل", "karamel", "salted caramel", "كراميل مملح"],
+  ["syrup", "سيروب", "شراب", "sirop", "syrups", "سيرب", "brix", "بريكس", "monin", "مونين"],
+  ["sauce", "sauces", "صوص", "صوصات", "للصوصات", "salsa", "صلصه", "صلصة"],
+  ["mayonnaise", "mayo", "مايونيز", "mayones", "مايونيس"],
+  ["mustard", "خردل", "mostarda", "مسترده", "ماستر"],
+  ["ketchup", "catchup", "كاتشب", "كاتشاب", "ketchap"],
+  ["salt", "ملح", "malh", "milh", "sea salt", "ملح بحر"],
+  ["pepper", "فلفل", "felfel", "filfil"],
+  ["chips", "شيبسي", "chipsy", "شيبس", "chipsi", "peas chips"],
+  ["peanuts", "peanut", "فول سوداني", "فول سودانى", "سوداني", "foul sudani", "nuts", "مكسرات", "mokassarat", "nutty"],
+  ["protein", "بروتين", "protein bar", "بروتين بار", "brotein"],
+  ["energy", "طاقه", "طاقة", "energy bar", "تاقه"],
+  ["vegetables", "vegetable", "veggies", "خضار", "خضروات", "khodar", "khudar", "خضره"],
+  ["fruit", "fruits", "فاكهه", "فاكهة", "فواكه", "fakha", "fawakeh", "fawaki"],
+  ["strawberry", "فراوله", "فراولة", "farawla", "frawla"],
+  ["berry", "berries", "توت", "toot", "tut", "mixed berry"],
+  ["peach", "خوخ", "khokh", "khouk"],
+  ["passion fruit", "passion", "باشن", "باشون", "باشن فروت", "passionfruit"],
+  ["mango", "مانجو", "mangoo", "مانجا", "mango puree"],
+  ["banana", "موز", "moz", "mooz"],
+  ["apple", "تفاح", "toffah", "tuffah", "tofah"],
+  ["puree", "puree", "بيوريه", "بوريه", "بيوريي", "piree"],
+  ["white", "ابيض", "أبيض", "abyad", "abiad"],
+  ["brown", "بني", "bonny", "benny", "bunni", "اسمر"],
+  ["mixed", "mix", "مكس", "ميكس", "مخلوط", "mixed nuts"],
+  ["small", "صغير", "صغيره", "ميني", "mini", "sughayar", "so3ayar"],
+  ["large", "big", "كبير", "كبيره", "kebeer", "kabeer", "جامبو", "jumbo"],
+  ["kilo", "kg", "كيلو", "كيلوجرام", "كجم", "keelo", "3كيلو", "5كيلو"],
+  ["pack", "packet", "باكت", "باكيت", "علبه", "علبة", "عبوه", "عبوة", "pakit", "box", "كرتونه", "كرتونة", "carton"],
+  ["bottle", "bottles", "زجاجه", "زجاجة", "قزازه", "قزازة", "ازازه", "ازازة", "ezaza", "azaza"],
+  ["gas", "غاز", "butagas", "بوتجاز", "ghaz"],
+  ["electricity", "كهرباء", "كهربا", "electric", "kahraba"],
+  ["rent", "ايجار", "إيجار", "igar", "egar"],
+  ["petty cash", "العهده", "العهدة", "عهده", "عهدة", "3uhda", "ohda", "عهد"],
+  ["transfer", "ترانسفير", "تحويل", "transfer", "tahweel"],
+  ["delivery fee", "رسوم توصيل", "delivery charge", "توصيله"],
+  ["sachet", "ساشيه", "ساشيهات", "sashe", "sacheh"],
+  ["filling", "حشو", "hasho", "stuffing"],
+];
+function cbNormSearch(s) {
+  return String(s == null ? "" : s).toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, "")           // tashkeel + tatweel
+    .replace(/[\u0622\u0623\u0625\u0671]/g, "\u0627")       // آ أ إ ٱ -> ا
+    .replace(/\u0649/g, "\u064A")                          // ى -> ي
+    .replace(/\u0629/g, "\u0647")                          // ة -> ه
+    .replace(/\u0624/g, "\u0648").replace(/\u0626/g, "\u064A")
+    .replace(/[\u0660-\u0669]/g, d => String(d.charCodeAt(0) - 0x660));
+}
+let _cbAliasIndex = null;
+function _cbBuildAliasIndex() {
+  const esc = x => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  _cbAliasIndex = CB_SEARCH_GROUPS.map(g => {
+    const members = [...new Set(g.map(cbNormSearch).map(x => x.trim()).filter(Boolean))];
+    const tests = members.map(m => /[\u0600-\u06FF]/.test(m)
+      ? (m.length >= 3 ? (t => t.includes(m)) : (t => new RegExp("(^|\\s)" + esc(m) + "(\\s|$)").test(t)))   // Arabic: substring (handles و/ب/ال prefixes)
+      : (t => new RegExp("(^|[^a-z0-9])" + esc(m) + "(e?s)?($|[^a-z0-9])").test(t)));                           // Latin: whole word (+plural)
+    return { members, tests };
+  });
+}
+// Returns the normalised text plus every synonym of any known word it contains.
+function cbAliasText(text) {
+  if (!_cbAliasIndex) _cbBuildAliasIndex();
+  const t = cbNormSearch(text);
+  const extra = [];
+  for (const g of _cbAliasIndex) if (g.tests.some(f => f(t))) extra.push(g.members.join(" "));
+  return extra.length ? t + " " + extra.join(" ") : t;
+}
 
 // Full-screen image viewer: tap a receipt to see it full size, then pinch / wheel / double-tap to zoom and drag to pan.
 function openImageViewer(src) {
