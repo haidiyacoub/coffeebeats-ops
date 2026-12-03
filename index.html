@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261203-135 -->
+<!-- CB_BUILD:20261203-337 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261203-135";
+  var BUILD = "20261203-337";
   (function() {
     function checkFresh() {
       try {
@@ -7324,7 +7324,7 @@ routes.waste_list = function (u) {
       el("div", { class: "grow" }, growParts),
       rowActions,
     ]);
-    _wRow._st = [w.item_name, w.reason, w.note, w.branch, w.by_name, w.date].filter(Boolean).join(" ");
+    _wRow._st = [w.item_name, cbInvName(w.inv_item_id), w.reason, w.note, w.branch, w.by_name, w.date].filter(Boolean).join(" ");
     list.appendChild(_wRow);
   }
   wasteSearch.addEventListener("input", () => {
@@ -10203,9 +10203,7 @@ routes.purchase_list = function (u) {
   });
   wrap.appendChild(monthlyBtn);
   wrap.appendChild(monthlyPanel);
-  const purchaseText = (p) => [p.supplier, p.branch, p.note, p.paid_by, p.by_name,
-    ...(p.lines || []).map(l => [l.item_name, l.description, l.note].filter(Boolean).join(" "))
-  ].filter(Boolean).join(" ").toLowerCase();
+  const purchaseText = (p) => cbPurchaseText(p).toLowerCase();
   const purchaseTextAl = (p) => cbAliasText(purchaseText(p));
   function draw() {
     list.innerHTML = "";
@@ -10541,6 +10539,12 @@ const CB_SEARCH_GROUPS = [
   ["transfer", "ترانسفير", "تحويل", "transfer", "tahweel"],
   ["delivery fee", "رسوم توصيل", "delivery charge", "توصيله"],
   ["sachet", "ساشيه", "ساشيهات", "sashe", "sacheh"],
+  ["sahlab", "salep", "سحلب", "sahleb", "sa7lab"],
+  ["cardamom", "هيل", "حب الهيل", "cardamon", "heil", "hayl", "قهوه هيل"],
+  ["stopper", "stoppers", "سدادة", "سداده", "ستوبر", "غطاء زجاجة", "فلينه", "فلينة"],
+  ["filter", "filters", "v60 filters", "v60", "فلتر", "فلاتر", "فلتر ورق", "في 60", "في٦٠", "filter paper"],
+  ["marshmallow", "marshmallows", "مارشميلو", "مارشمالو", "مارشملو"],
+  ["v7", "في سفن", "فى سفن", "في7", "في ٧", "v7 cola", "v7 diet cola", "v7 pink lemonade", "cola", "كولا", "diet cola", "كولا دايت", "pink lemonade", "ليموناضه", "ليموناضة"],
   ["filling", "حشو", "hasho", "stuffing"],
 ];
 function cbNormSearch(s) {
@@ -10570,6 +10574,19 @@ function cbAliasText(text) {
   const extra = [];
   for (const g of _cbAliasIndex) if (g.tests.some(f => f(t))) extra.push(g.members.join(" "));
   return extra.length ? t + " " + extra.join(" ") : t;
+}
+
+// Current inventory name for a record's inv_item_id, so searches match the inventory item even when
+// the record's own text is Arabic, free-typed, or the item was renamed after the record was made.
+function cbInvName(id) {
+  if (!id) return "";
+  if (!cbInvName._m || cbInvName._n !== (state.items || []).length) { cbInvName._m = new Map((state.items || []).map(i => [i.id, i.name])); cbInvName._n = (state.items || []).length; }
+  return cbInvName._m.get(id) || "";
+}
+function cbPurchaseText(p) {
+  return [p.supplier, p.branch, p.note, p.paid_by, p.by_name,
+    ...(p.lines || []).map(l => [l.item_name, cbInvName(l.inv_item_id), l.description, l.note].filter(Boolean).join(" "))
+  ].filter(Boolean).join(" ");
 }
 
 // True when every word typed in `q` is found in `text`, including English/Arabic/Arabizi synonyms.
@@ -10913,7 +10930,8 @@ routes.petty_cash = function (u) {
     pcLedgerBox.innerHTML = "";
     const _q = pcSearch.value.trim();
     const rows = _q
-      ? _pcAllRows.filter(r => cbMatch([r.note, r.type, r.branch, r.by_name, r.by, r.date, String(Math.abs(r.amount || 0))].filter(Boolean).join(" "), _q))
+      ? _pcAllRows.filter(r => { const _lp = r.ref && (state.purchases || []).find(x => x.id === r.ref);
+          return cbMatch([r.note, r.type, r.branch, r.by_name, r.by, r.date, String(Math.abs(r.amount || 0)), _lp ? cbPurchaseText(_lp) : ""].filter(Boolean).join(" "), _q); })
       : _pcAllRows.slice(0, 30);
   if (rows.length === 0) {
     pcLedgerBox.appendChild(el("div", { class: "muted small" }, _q ? T("No matching entries.","لا توجد نتائج.") : T("No entries yet.","لا توجد سجلات بعد.")));
