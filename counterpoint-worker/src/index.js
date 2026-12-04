@@ -324,7 +324,9 @@ export default {
         const { type, payload } = await req.json();
         // Managers and accountants may only RECEIVE stock (a purchase); every other write is owner-only.
         const receiveOnly = type === 'adjust' && user.role !== 'owner' && payload && payload.reasonCode === 'RECEIVE' && Number(payload.delta) > 0;
-        if (user.role !== 'owner' && type !== 'reasons' && !receiveOnly) return json({ error: 'only the owner can write to Counterpoint' }, 403);
+        // Event stock usage (events sold without the till): a negative DAMAGE adjustment keyed 'cb-ev-…' is allowed for managers/accountants too.
+        const eventUse = type === 'adjust' && user.role !== 'owner' && payload && payload.reasonCode === 'DAMAGE' && Number(payload.delta) < 0 && String(payload.idempotencyKey || '').startsWith('cb-ev-');
+        if (user.role !== 'owner' && type !== 'reasons' && !receiveOnly && !eventUse) return json({ error: 'only the owner can write to Counterpoint' }, 403);
 
         // reasons: list the shop's stock-adjustment reason codes (read-only call)
         if (type === 'reasons') return json({ ok: true, result: await cp(env, '/inventory/adjustment-reasons') });

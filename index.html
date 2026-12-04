@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261204-329 -->
+<!-- CB_BUILD:20261204-346 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261204-329";
+  var BUILD = "20261204-346";
   (function() {
     function checkFresh() {
       try {
@@ -1240,6 +1240,7 @@ const _MIGRATION_STAMP = "2026-11-01T00:00:00.000Z";
 function migrateState(s) {
   // Ensure users array exists (will be overwritten by staffDir.load() at runtime)
   s.users = s.users || [];
+  s.event_consumption = s.event_consumption || [];   // events without till sales: stock used (see routes.event_consumption)
   s.stock_adjustments = s.stock_adjustments || [];   // manual "match ops to Counterpoint" corrections
   s.stock_setpoints_done = s.stock_setpoints_done || {};   // CB_STOCK_SETPOINTS keys already applied (one-time "set stock to X")
 
@@ -2047,7 +2048,7 @@ const STATE_CHUNKS = {
   menu_data:     ["menu"],
   users_items:   ["items", "purchase_units", "inventory_alerts", "suppliers"],
   recipes:       ["handbook_recipes"],   // split out — can be large with BOM data
-  waste:         ["waste", "deleted_waste", "stock_adjustments", "stock_setpoints_done"],
+  waste:         ["waste", "deleted_waste", "stock_adjustments", "stock_setpoints_done", "event_consumption"],
   purchases:     ["purchases", "petty_cash", "bank_ledger", "owner_account", "deleted_purchases", "maadi_cash_log", "zawya_cash_received"],
   shifts:        ["shifts"],
   // NOTE: snapshots, shift_closes, cleaning_logs and signin_stamps are NO LONGER
@@ -4640,6 +4641,11 @@ function computeStock(branch) {
       stock[w.inv_item_id] -= Number(w.qty_canonical) || 0;
     }
   }
+  // event stock usage (events sold without the till) recorded after the count
+  for (const ev of (state.event_consumption || [])) {
+    if (ev.is_test || ev.voided_at || ev.branch !== branch || (ev.at || "") <= tsAfter) continue;
+    for (const ln of (ev.lines || [])) if (stock[ln.inv_item_id] != null) stock[ln.inv_item_id] -= Number(ln.qty_canonical) || 0;
+  }
   // manual corrections (Ops vs Counterpoint page) recorded after the count
   for (const a of (state.stock_adjustments || [])) {
     if (a.branch !== branch || (a.at || "") <= tsAfter) continue;
@@ -6058,7 +6064,7 @@ function canAccess(routeName, u) {
   if (_laAssign) {
     const BUDGET_INV_ROUTES = [
       "inventory_engine","items_list","supplier_list","reorder_action_list",
-      "snapshot_new","waste_new","waste_list","purchase_new","purchase_list",
+      "snapshot_new","waste_new","waste_list","purchase_new","purchase_list","event_consumption",
       "petty_cash","maadi_deposits","maadi_cash"
     ];
     const isBudgetMgr = _laAssign.budget_inventory === u.id
@@ -6094,7 +6100,7 @@ function render() {
     loadCpCatalog(true).then(changed => { if (changed) { saveState(); render(); } });
   }
   // Retry any purchase that hasn't reached Counterpoint stock yet (once per session)
-  if (["owner", "manager", "accountant"].includes(u.role) && !_cp.pushStarted) { _cp.pushStarted = true; setTimeout(cpPushPurchases, 5000); }
+  if (["owner", "manager", "accountant"].includes(u.role) && !_cp.pushStarted) { _cp.pushStarted = true; setTimeout(() => { cpPushPurchases(); setTimeout(cpPushEvents, 8000); }, 5000); }
   // Guard direct-access to restricted routes
   if (!canAccess(route.name, u)) {
     route = { name: "home", params: {} };
@@ -6810,6 +6816,7 @@ routes.home = function (u) {
     tiles.appendChild(tile("📱", "App Guide", "How to use this app (EN + AR)", () => go("app_guide")));
     tiles.appendChild(tile("🗑️", "Record Waste", "Every shift", () => go("waste_new")));
     tiles.appendChild(tile("📋", "Waste Log", "View recent entries", () => go("waste_list")));
+    tiles.appendChild(tile("🎪", "Event Stock Usage", "Events without the till · deducts ops + Counterpoint", () => go("event_consumption")));
     tiles.appendChild(tile("📋", "My Shifts", "History", () => go("shifts")));
     tiles.appendChild(tile("📦", "Inventory Count", "Monthly / adjust", () => go("snapshot_new")));
     tiles.appendChild(tile("🧾", "Record Purchase", "Upload receipt", () => go("purchase_new")));
@@ -7141,6 +7148,197 @@ routes.waste_new = function (u) {
     go("waste_list");
   }
 
+  return wrap;
+};
+
+// ── Event stock usage ────────────────────────────────────────────────────────
+// Events where the till (Counterpoint) isn't used to sell: record what was consumed (e.g. 1 kg Type 2, 12 L milk).
+// Each saved entry (a) deducts the quantities from the branch's ops stock (computeStock) and (b) pushes a negative
+// adjustment to Counterpoint on-hand (worker /push adjust, reason DAMAGE = the shop's only write-off code; the idempotency
+// key "cb-ev-…" marks it as event usage). Stored in state.event_consumption (waste chunk). Voiding gives the stock back.
+// The cost is shown here and kept out of waste cost and out of sales-based COGS.
+const EV_UNIT_OPTS = { g: [["g", 1], ["kg", 1000]], ml: [["ml", 1], ["L", 1000]] };
+function evUnitOptions(it) { return EV_UNIT_OPTS[it && it.unit] || [[(it && it.unit) || "unit", 1]]; }
+function evRecCost(rec) { return (rec.lines || []).reduce((s, l) => s + (Number(l.unit_cost) || 0) * (Number(l.qty_canonical) || 0), 0); }
+let _cpEvBusy = false;
+async function cpPushEvents() {
+  const u = currentUser();
+  if (!u || !["owner", "manager", "accountant"].includes(u.role) || _cpEvBusy) return;
+  const pending = (state.event_consumption || []).some(r => !r.is_test && (r.lines || []).some(l =>
+    (!l.cp_synced_at && !r.voided_at) || (l.cp_synced_at && r.voided_at && !l.cp_undone_at)));
+  if (!pending) return;
+  _cpEvBusy = true;
+  let ok = 0, fail = 0, changed = false;
+  try {
+    await loadCpSales();   // fills _cp.locIds
+    const tok = await firebase.auth().currentUser.getIdToken();
+    const send = async (sku, loc, delta, reasonCode, key) => {
+      const res = await fetch(COUNTERPOINT_WORKER + "/push", { method: "POST",
+        headers: { Authorization: "Bearer " + tok, "Content-Type": "application/json" },
+        body: JSON.stringify({ type: "adjust", payload: { sku, locationId: loc, delta, reasonCode, unit: "base", idempotencyKey: key } }) });
+      const j = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(j.error || res.status);
+      return j.result || {};
+    };
+    for (const r of (state.event_consumption || [])) {
+      if (r.is_test) continue;
+      const loc = (_cp.locIds || {})[r.branch]; if (!loc) continue;
+      for (let i = 0; i < (r.lines || []).length; i++) {
+        const l = r.lines[i]; const qty = Number(l.qty_canonical) || 0;
+        const it = (state.items || []).find(x => x.id === l.inv_item_id);
+        if (!it || !it.cp_sku || qty <= 0) continue;   // not linked: stays pending
+        try {
+          if (!l.cp_synced_at && !r.voided_at) {
+            const res = await send(it.cp_sku, loc, -qty, "DAMAGE", `cb-ev-${r.id}-${i}`);
+            l.cp_synced_at = new Date().toISOString(); l.cp_on_hand = res.onHand; r.last_edited_at = l.cp_synced_at; ok++; changed = true;
+          } else if (l.cp_synced_at && r.voided_at && !l.cp_undone_at) {   // voided after it was pushed: give the stock back
+            await send(it.cp_sku, loc, qty, "RECEIVE", `cb-ev-${r.id}-${i}-u`);
+            l.cp_undone_at = new Date().toISOString(); r.last_edited_at = l.cp_undone_at; ok++; changed = true;
+          }
+        } catch (e) { fail++; console.warn("CP event push failed", e); }
+      }
+    }
+  } catch (e) { console.warn("cpPushEvents", e); }
+  _cpEvBusy = false;
+  if (changed) saveState();
+  if (ok) toast(T("Counterpoint stock updated","تم تحديث مخزون Counterpoint") + ` (${ok})`);
+  if (fail) toast(T("Some event stock didn't reach Counterpoint yet; it will retry","بعض مخزون الفعالية لم يصل إلى Counterpoint بعد وسيُعاد المحاولة"), "error");
+}
+
+routes.event_consumption = function (u) {
+  const wrap = el("div", {});
+  wrap.appendChild(header(T("🎪 Event Stock Usage","🎪 مخزون الفعاليات"),
+    T("For events where you didn't sell through the Counterpoint till: record what was used and it comes off the stock here and in Counterpoint.",
+      "للفعاليات التي لم تبع فيها عبر كاشير Counterpoint: سجّل ما استُهلك ويُخصم من المخزون هنا وفي Counterpoint.")));
+  const isOwner = u.role === "owner";
+  let branch = reportBranches().includes("maadi") ? "maadi" : reportBranches()[0];
+  let lines = [{ itemId: "", q: "", unit: "", filter: "" }];
+  const today = localISODate(new Date());
+  const form = el("div", { class: "card", style: { marginBottom: "14px" } });
+  const hist = el("div", {});
+
+  wrap.appendChild(makeBranchPicker(reportBranches(), () => branch, b => { branch = b; drawForm(); }));
+  wrap.appendChild(form);
+  wrap.appendChild(hist);
+  wrap.appendChild(btnBack());
+
+  const activeItems = () => (state.items || []).filter(i => i.active !== false).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const inp = (attrs) => el("input", Object.assign({ style: { width: "100%", boxSizing: "border-box" } }, attrs));
+  let evName = "", evDate = today, evNote = "";
+
+  function drawForm() {
+    form.innerHTML = "";
+    const stock = computeStock(branch);
+    const cal = (state.special_dates || []).filter(e => e.branch === "events" && e.title).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 40);
+    const dl = el("datalist", { id: "ev_names" }, [...new Set(cal.map(e => e.title))].map(t => el("option", { value: t })));
+    form.appendChild(dl);
+    form.appendChild(el("label", {}, T("Event name *","اسم الفعالية *")));
+    const nameIn = inp({ type: "text", value: evName, list: "ev_names", placeholder: T("e.g. Alma Market (pick from your calendar or type)","مثال: Alma Market (اختر من التقويم أو اكتب)") });
+    nameIn.addEventListener("input", () => {
+      evName = nameIn.value;
+      const m = cal.find(e => e.title === evName); if (m) { evDate = m.date; dateIn.value = m.date; }
+    });
+    form.appendChild(nameIn);
+    form.appendChild(el("label", {}, T("Event date","تاريخ الفعالية")));
+    const dateIn = inp({ type: "date", value: evDate });
+    dateIn.addEventListener("input", () => evDate = dateIn.value);
+    form.appendChild(dateIn);
+
+    form.appendChild(el("div", { style: { fontWeight: "700", margin: "14px 0 6px" } }, T("What was consumed","ما تم استهلاكه")));
+    lines.forEach((ln, idx) => {
+      const it = (state.items || []).find(x => x.id === ln.itemId);
+      const opts = evUnitOptions(it);
+      if (it && !opts.some(o => o[0] === ln.unit)) ln.unit = opts[0][0];
+      const q = (ln.filter || "").trim().toLowerCase();
+      const list = activeItems().filter(i => i.id === ln.itemId || !q || cbMatch(i.name, q)).slice(0, 60);
+      const search = inp({ type: "search", value: ln.filter || "", placeholder: T("🔍 Search item (coffee, milk…)","🔍 ابحث عن صنف (قهوة، حليب…)") });
+      const sel = el("select", { style: { width: "100%", marginTop: "4px" } }, [el("option", { value: "" }, T("— pick item —","— اختر الصنف —")),
+        ...list.map(i => el("option", { value: i.id, selected: i.id === ln.itemId ? "true" : null }, `${i.name}  ·  ${fmtQty(stock[i.id] || 0, i.unit)}`))]);
+      search.addEventListener("input", () => { ln.filter = search.value; const pos = search.selectionStart; drawForm(); const s2 = form.querySelectorAll("input[type=search]")[idx]; if (s2) { s2.focus(); try { s2.setSelectionRange(pos, pos); } catch (e) {} } });
+      sel.addEventListener("change", () => { ln.itemId = sel.value; ln.unit = ""; drawForm(); });
+      const qty = inp({ type: "number", min: "0", step: "any", value: ln.q, placeholder: T("Quantity","الكمية") });
+      qty.addEventListener("input", () => { ln.q = qty.value; updTotal(); });
+      const unitSel = el("select", { style: { width: "90px" } }, opts.map(o => el("option", { value: o[0], selected: o[0] === ln.unit ? "true" : null }, o[0])));
+      unitSel.addEventListener("change", () => { ln.unit = unitSel.value; updTotal(); });
+      form.appendChild(el("div", { style: { padding: "10px", border: "1px solid var(--border)", borderRadius: "10px", marginBottom: "8px" } }, [
+        search, sel,
+        el("div", { style: { display: "flex", gap: "8px", marginTop: "6px", alignItems: "center" } }, [qty, unitSel,
+          lines.length > 1 ? el("button", { class: "btn ghost", style: { padding: "4px 10px", color: "var(--bad)" }, onClick: () => { lines.splice(idx, 1); drawForm(); } }, "✕") : null]),
+        it && !it.cp_sku ? el("div", { class: "muted small", style: { marginTop: "4px" } }, T("⚠ Not linked to Counterpoint — ops stock only; it will push once the item is linked.","⚠ غير مرتبط بـ Counterpoint — يخصم من التطبيق فقط ويُرسل عند الربط.")) : null,
+      ]));
+    });
+    form.appendChild(el("button", { class: "btn secondary", onClick: () => { lines.push({ itemId: "", q: "", unit: "", filter: "" }); drawForm(); } }, T("＋ Add another item","＋ أضف صنفاً آخر")));
+    form.appendChild(el("label", { style: { marginTop: "12px" } }, T("Note (optional)","ملاحظة (اختياري)")));
+    const noteIn = inp({ type: "text", value: evNote, placeholder: T("e.g. weekend bazaar, served by Mona + Ali","مثال: بازار نهاية الأسبوع") });
+    noteIn.addEventListener("input", () => evNote = noteIn.value);
+    form.appendChild(noteIn);
+    const totalEl = el("div", { class: "muted small", style: { marginTop: "8px" } });
+    form.appendChild(totalEl);
+    function updTotal() {
+      const pm = (() => { try { return invPriceMap(); } catch (e) { return {}; } })();
+      let cost = 0, n = 0;
+      for (const ln of lines) { const it = (state.items || []).find(x => x.id === ln.itemId); const f = (evUnitOptions(it).find(o => o[0] === ln.unit) || [0, 1])[1];
+        const qc = (Number(ln.q) || 0) * f; if (it && qc > 0) { n++; cost += qc * (Number((pm[it.id] || {}).cost) || 0); } }
+      totalEl.textContent = n ? T(`${n} item(s) · estimated cost ${money(Math.round(cost))} · comes off ${branchLabel(branch)} stock and Counterpoint`,
+        `${n} صنف · التكلفة التقديرية ${money(Math.round(cost))} · يُخصم من مخزون ${branchLabel(branch)} و Counterpoint`) : "";
+    }
+    updTotal();
+    form.appendChild(el("div", { class: "sticky-actions" }, [el("button", { class: "btn", onClick: save }, T("Save & deduct stock","احفظ واخصم من المخزون"))]));
+  }
+
+  function save() {
+    const name = (evName || "").trim();
+    if (!name) return toast(T("Enter the event name","أدخل اسم الفعالية"), "error");
+    const pm = (() => { try { return invPriceMap(); } catch (e) { return {}; } })();
+    const out = [];
+    for (const ln of lines) {
+      if (!ln.itemId && !(Number(ln.q) > 0)) continue;
+      const it = (state.items || []).find(x => x.id === ln.itemId);
+      const f = (evUnitOptions(it).find(o => o[0] === ln.unit) || [0, 1])[1];
+      const qc = Math.round((Number(ln.q) || 0) * f * 1000) / 1000;
+      if (!it || !(qc > 0)) return toast(T("Every row needs an item and a quantity above 0","كل صف يحتاج صنفاً وكمية أكبر من صفر"), "error");
+      out.push({ inv_item_id: it.id, item_name: it.name, unit: it.unit || "", qty_canonical: qc,
+        entered_qty: Number(ln.q), entered_unit: ln.unit, unit_cost: Number((pm[it.id] || {}).cost) || 0 });
+    }
+    if (!out.length) return toast(T("Add at least one item","أضف صنفاً واحداً على الأقل"), "error");
+    const s = stamp();
+    state.event_consumption = state.event_consumption || [];
+    state.event_consumption.push(Object.assign({ id: uuid(), at: s.at, by: s.by, by_name: s.by_name, device: s.device, last_edited_at: s.at,
+      branch, event_name: name, event_date: evDate || today, note: (evNote || "").trim(), lines: out }, isTestMode() ? { is_test: true } : {}));
+    saveState();
+    toast(T("Event usage saved — stock deducted","تم حفظ استهلاك الفعالية وخصمه من المخزون"));
+    cpPushEvents();
+    evName = ""; evNote = ""; lines = [{ itemId: "", q: "", unit: "", filter: "" }];
+    drawForm(); drawHist();
+  }
+
+  function drawHist() {
+    hist.innerHTML = "";
+    const rows = (state.event_consumption || []).filter(notTest).slice().sort((a, b) => (b.event_date || "").localeCompare(a.event_date || "") || (b.at || "").localeCompare(a.at || ""));
+    hist.appendChild(el("h2", { style: { margin: "18px 0 8px" } }, T("Logged event usage","سجل استهلاك الفعاليات")));
+    if (!rows.length) return hist.appendChild(el("div", { class: "card muted" }, T("Nothing logged yet.","لا يوجد سجل بعد.")));
+    for (const r of rows) {
+      const voided = !!r.voided_at;
+      const synced = (r.lines || []).filter(l => l.cp_synced_at).length, linked = (r.lines || []).filter(l => { const it = (state.items || []).find(x => x.id === l.inv_item_id); return it && it.cp_sku; }).length;
+      const cpTxt = voided ? T("returned to stock","أُعيد للمخزون") : synced === (r.lines || []).length ? T("✓ in Counterpoint","✓ في Counterpoint")
+        : T(`⏳ Counterpoint ${synced}/${(r.lines || []).length}${linked < (r.lines || []).length ? " (some items not linked)" : ""}`, `⏳ Counterpoint ${synced}/${(r.lines || []).length}`);
+      hist.appendChild(el("div", { class: "card", style: { marginBottom: "8px", opacity: voided ? "0.55" : "1" } }, [
+        el("div", { style: { display: "flex", justifyContent: "space-between", gap: "8px" } }, [
+          el("div", {}, [el("div", { style: { fontWeight: "700" } }, `🎪 ${r.event_name}`),
+            el("div", { class: "muted small" }, `${r.event_date || ""} · ${branchLabel(r.branch)} · ${cpTxt}`)]),
+          el("div", { style: { fontWeight: "700", textAlign: "right" } }, money(Math.round(evRecCost(r)))),
+        ]),
+        el("div", { class: "small", style: { marginTop: "6px" } }, (r.lines || []).map(l => `${l.item_name}: ${l.entered_qty != null ? l.entered_qty + " " + l.entered_unit : fmtQty(l.qty_canonical, l.unit)}`).join(" · ")),
+        r.note ? el("div", { class: "muted small", style: { fontStyle: "italic", marginTop: "2px" } }, r.note) : null,
+        el("div", { class: "muted small", style: { marginTop: "2px" } }, T(`by ${r.by_name || "—"} · ${(r.at || "").slice(0, 10)}`, `بواسطة ${r.by_name || "—"} · ${(r.at || "").slice(0, 10)}`)),
+        isOwner && !voided ? el("button", { class: "btn ghost", style: { marginTop: "6px", fontSize: "12px", padding: "4px 10px", color: "var(--bad)" }, onClick: () => {
+          if (!confirm(T("Void this entry? The stock goes back in ops and Counterpoint.","إلغاء هذا السجل؟ سيعود المخزون في التطبيق وCounterpoint."))) return;
+          r.voided_at = new Date().toISOString(); r.voided_by = u.name; r.last_edited_at = r.voided_at; saveState(); cpPushEvents(); drawForm(); drawHist();
+        } }, T("↩ Void (give stock back)","↩ إلغاء (إرجاع المخزون)")) : null,
+      ]));
+    }
+  }
+  drawForm(); drawHist();
   return wrap;
 };
 
@@ -18708,7 +18906,7 @@ routes.menu = function (u) {
 // this is the order they appear in the access-rights editor.
 const MANAGEABLE_ROUTES = [
   "home","shifts","roster","handbook",
-  "waste_new","waste_list","snapshot_new",
+  "waste_new","waste_list","event_consumption","snapshot_new",
   "purchase_new","purchase_list","petty_cash",
   "shift_close_new","shift_close_list",
   "cleaning_log_new","cleaning_log_list",
@@ -24330,6 +24528,8 @@ routes.handbook = function (u) {
         { type: "para", text: "The Purchases list has a Monthly Totals button: it shows the total money spent on purchases, then each month on its own card with its receipt total, receipt count and branch split. Tap a month to see only that month's purchases." },
         { type: "para", text: "Typed the receipt price wrong? Tap the 💲 button on the purchase row, correct the amount and save. The total and the linked petty cash / bank entry update automatically, and the correction is recorded. Only the owner can do this." },
         { type: "para", text: "Stock goes to Counterpoint straight away: when you save a purchase, every inventory line is added to that item's stock in Counterpoint (reason RECEIVE) as well as in this app, so the two stay level. This works for Maadi and Ox, and only for items linked to their Counterpoint item. If the phone is offline or Counterpoint is unreachable the purchase is still saved and the lines are sent automatically the next time an owner, manager or accountant opens the app. If the owner deletes a purchase, its stock is taken back out of Counterpoint." },
+        { type: "subheader", text: "Events Without the Till" },
+        { type: "para", text: "When you serve at an event and do not sell through the Counterpoint till, the stock used must still come off. The owner or accountant opens Event Stock Usage, picks the branch, types the event name and date, and adds each item used with its quantity (for example Coffee Type 2 · 1 kg, Full Cream Milk · 12 L, Turkish coffee · 500 g). Saving deducts the stock in the operations app and in Counterpoint (as a Damaged / write-off adjustment, Counterpoint's only write-off reason). The cost is shown on the entry and is not counted as waste. The owner can void an entry to put the stock back." },
         { type: "subheader", text: "Monthly Receipt Report" },
         { type: "para", text: "At the end of each calendar month, the system automatically sends an email to coffeebeats@haidiyacoub.com with the monthly purchase receipt summary — items with receipts and the total without receipts." },
       ],
@@ -24340,6 +24540,8 @@ routes.handbook = function (u) {
         { type: "subheader", text: "إجمالي كل شهر" },
         { type: "para", text: "في قائمة المشتريات زر إجمالي كل شهر: يعرض إجمالي المبلغ المصروف على المشتريات، ثم كل شهر في بطاقة منفصلة بإجمالي إيصالاته وعددها وتوزيعها على الفروع. اضغط على شهر لعرض مشتريات ذلك الشهر فقط." },
         { type: "para", text: "تذهب الكمية إلى Counterpoint فوراً: عند حفظ المشترى يُضاف كل بند مخزون إلى رصيد الصنف في Counterpoint (السبب: استلام) إضافةً إلى هذا التطبيق، فيبقى الرصيدان متطابقين. يعمل ذلك لفرعي المعادي وOx وللأصناف المرتبطة بصنفها في Counterpoint فقط. إذا كان الهاتف بلا إنترنت أو تعذّر الوصول إلى Counterpoint يُحفظ المشترى ويُرسَل تلقائياً عند فتح التطبيق من المالك أو المدير أو المحاسب. وإذا حذف المالك مشترى تُسحب كميته من Counterpoint." },
+        { type: "subheader", text: "الفعاليات دون الكاشير" },
+        { type: "para", text: "عند التقديم في فعالية دون البيع عبر كاشير Counterpoint، يجب أن يُخصم المخزون المستهلك. يفتح المالك أو المحاسب شاشة مخزون الفعاليات، يختار الفرع ويكتب اسم الفعالية وتاريخها، ثم يضيف كل صنف مستخدم بكميته (مثل: قهوة تايب 2 · 1 كجم، حليب كامل الدسم · 12 لتر، قهوة تركي · 500 جم). يؤدي الحفظ إلى خصم المخزون في تطبيق العمليات وفي Counterpoint (كتسوية تالف / شطب، وهو سبب الشطب الوحيد في Counterpoint). تظهر التكلفة على السجل ولا تُحتسب كهدر. يستطيع المالك إلغاء السجل لإعادة المخزون." },
         { type: "subheader", text: "تقرير الإيصالات الشهري" },
         { type: "para", text: "في نهاية كل شهر ميلادي، يرسل النظام تلقائياً بريداً إلكترونياً إلى coffeebeats@haidiyacoub.com بملخص إيصالات المشتريات الشهرية — العناصر مع الإيصالات والإجمالي بدون إيصالات." },
       ]
@@ -25536,6 +25738,9 @@ function header(title, sub) {
 // for CSV export. btnBack() checks this and appends an export button automatically.
 const ROUTE_EXPORTS = {
   waste_list:          () => ({ rows: (state.waste || []).filter(notTest), name: "waste" }),
+  event_consumption:   () => ({ rows: (state.event_consumption || []).filter(notTest).flatMap(r => (r.lines || []).map(l => ({
+      event: r.event_name, event_date: r.event_date, branch: r.branch, item: l.item_name, qty: l.qty_canonical, unit: l.unit,
+      cost: Math.round((Number(l.unit_cost) || 0) * (Number(l.qty_canonical) || 0) * 100) / 100, voided: r.voided_at ? "yes" : "", logged_by: r.by_name || "", logged_at: r.at || "" }))), name: "event-stock-usage" }),
   shift_close_list:    () => ({ rows: (state.shift_closes || []).filter(notTest), name: "shift-closes" }),
   reorder_action_list: () => ({ rows: state.reorder_actions || [], name: "reorder-actions" }),
   purchase_list:       () => ({
@@ -26077,8 +26282,8 @@ routes.app_guide = function (u) {
         "Each month the owner or head barista issues a training quiz for each barista. You will see a notification tile on your home screen when your quiz is ready.",
         "Tap the <strong>Training</strong> tile (or <strong>My Training</strong>) to open your quiz.",
         "Quizzes are <strong>adaptive</strong> — the level (Beginner / Intermediate / Advanced) is set based on your previous scores and weak topics.",
-        "⚠️ <strong>Every test ends with the 9 Barista Study Guide questions</strong> (principles, Washed vs Natural, degassing, Hario Switch, Siphon, bar lines). Study the red <strong>VERY IMPORTANT</strong> Study Guide card in Handbook → Study Guide first.",
-        "🔁 <strong>Re-test:</strong> every question you got wrong on last month's test comes back at the start of this month's test, marked <em>Missed last time</em>. Your result shows how many you fixed.",
+        "⚠️ <strong>Every test is mostly Barista Study Guide questions</strong> — 15 of the guide's 33 (principles, Washed vs Natural, degassing, brewing fixes, Hario Switch, Siphon, bar lines), the ones you missed first, plus 5 general questions. Study the red <strong>VERY IMPORTANT</strong> Study Guide card in Handbook → Study Guide first.",
+        "🔁 <strong>Re-test:</strong> every question you got wrong on last month's test comes back at the start of this month's test, marked <em>Missed last time</em>. Your result shows how many you fixed, and <strong>📋 Review your answers</strong> lists every wrong answer with your choice (red) next to the right one (green) — also in My Training → History.",
         "Answer each question. Once you select an answer, it <strong>locks immediately</strong> and the correct answer is revealed — you cannot change it.",
         "Your score is submitted automatically when all questions are answered.",
         "Your result shows your <strong>overall score %</strong> and a <strong>by-topic breakdown</strong>. Topics where you scored below 80% are flagged as weak topics to study before next month.",
@@ -26089,8 +26294,8 @@ routes.app_guide = function (u) {
         "كل شهر يُصدر المالك أو رئيس البريستا اختباراً تدريبياً لكل بريستا. ستظهر لك بلاطة إشعار في الشاشة الرئيسية عندما يكون الاختبار جاهزاً.",
         "اضغط على بلاطة <strong>التدريب</strong> (أو <strong>اختباراتي</strong>) لفتح اختبارك.",
         "الاختبارات <strong>تكيّفية</strong> — يُحدَّد المستوى (مبتدئ / متوسط / متقدم) بناءً على درجاتك السابقة ونقاط ضعفك.",
-        "⚠️ <strong>كل اختبار بينتهي بـ ٩ أسئلة من دليل الباريستا</strong> (المبادئ، Washed و Natural، الـ Degassing، الـ Hario Switch، الـ Siphon، جمل البار). ذاكر كارت الدليل الأحمر <strong>مهم جداً</strong> في الدليل ← دليل الباريستا.",
-        "🔁 <strong>إعادة الاختبار:</strong> كل سؤال أخطأت فيه في اختبار الشهر الماضي بيرجع لك في أول اختبار الشهر ده بعلامة <em>أخطأت فيه الشهر الماضي</em>. والنتيجة بتوريك كام سؤال صحّحت.",
+        "⚠️ <strong>كل اختبار أغلبه من دليل الباريستا</strong> — ١٥ سؤال من ٣٣ (المبادئ، Washed و Natural، الـ Degassing، إصلاح الطعم، الـ Hario Switch، الـ Siphon، جمل البار)، وبيبدأ بالأسئلة اللي أخطأت فيها، مع ٥ أسئلة عامة. ذاكر كارت الدليل الأحمر <strong>مهم جداً</strong> في الدليل ← دليل الباريستا.",
+        "🔁 <strong>إعادة الاختبار:</strong> كل سؤال أخطأت فيه في اختبار الشهر الماضي بيرجع لك في أول اختبار الشهر ده بعلامة <em>أخطأت فيه الشهر الماضي</em>. والنتيجة بتوريك كام سؤال صحّحت، وقسم <strong>📋 راجع إجاباتك</strong> بيعرض كل إجابة غلط بإجابتك (أحمر) جنب الإجابة الصح (أخضر) — وكمان في اختباراتي ← السجل.",
         "أجب على كل سؤال. فور اختيار إجابة، <strong>تُقفل فوراً</strong> وتظهر الإجابة الصحيحة — لا يمكن تغييرها.",
         "تُرسَل نتيجتك تلقائياً عند الإجابة على جميع الأسئلة.",
         "تعرض نتيجتك <strong>الدرجة الإجمالية %</strong> وتفصيلاً <strong>حسب الموضوع</strong>. المواضيع التي سجّلت فيها أقل من 80% تُحدَّد كنقاط ضعف للدراسة قبل الشهر القادم.",
@@ -26161,6 +26366,27 @@ routes.app_guide = function (u) {
         "اضغط <strong>إرسال الجرد</strong>. يصبح هذا هو الأساس الجديد: من الآن، يُحسب مخزون كل صنف كـ جردك + المشتريات بعده − الهدر بعده، حتى الجرد التالي.",
         "إرسال الجرد يعيد فوراً فحص كل صنف مقابل حد إعادة الطلب ويطلق تنبيهات نقص جديدة إن وُجدت.",
         "يمكن للملاك ورؤساء البريستا أيضاً إضافة أو تعديل أو تعطيل أصناف المخزون مباشرةً من هذه الشاشة.",
+      ],
+    },
+    {
+      icon: "🎪",
+      en_title: "Event Stock Usage",
+      ar_title: "مخزون الفعاليات",
+      en_steps: [
+        "Use <strong>Event Stock Usage</strong> (owner / accountant) when you served at an event <strong>without selling through the Counterpoint till</strong>, so the stock used would otherwise never come off.",
+        "Pick the <strong>branch</strong> the stock came from, type the <strong>event name</strong> (events from your calendar are suggested) and the date.",
+        "Add a row per item: search the item, enter the quantity and choose the unit — grams or kg for coffee, ml or L for milk (e.g. Coffee Type 2 · 1 kg, Full Cream Milk · 12 L, Turkish coffee · 500 g).",
+        "Tap <strong>Save &amp; deduct stock</strong>. The quantities come off that branch's stock in this app <strong>and</strong> are sent to Counterpoint as a stock adjustment (reason Damaged / write-off — Counterpoint's only write-off code; it is the event usage). Items not linked to Counterpoint stay pending and retry.",
+        "The entry shows the event cost, who logged it and when, and whether Counterpoint has it (✓). The cost is <strong>not</strong> counted as waste and does not change sales-based COGS.",
+        "Logged by mistake? The owner can <strong>↩ Void</strong> it: the stock goes back in the app and in Counterpoint.",
+      ],
+      ar_steps: [
+        "استخدم <strong>مخزون الفعاليات</strong> (المالك / المحاسب) عندما قدّمتم مشروبات في فعالية <strong>دون البيع عبر كاشير Counterpoint</strong>، وإلا لن يُخصم المخزون المستهلك أبداً.",
+        "اختر <strong>الفرع</strong> الذي خرج منه المخزون، واكتب <strong>اسم الفعالية</strong> (تظهر اقتراحات من التقويم) والتاريخ.",
+        "أضف صفاً لكل صنف: ابحث عن الصنف، أدخل الكمية واختر الوحدة — جرام أو كيلو للقهوة، مل أو لتر للحليب (مثل: قهوة تايب 2 · 1 كجم، حليب كامل الدسم · 12 لتر، قهوة تركي · 500 جم).",
+        "اضغط <strong>احفظ واخصم من المخزون</strong>. تُخصم الكميات من مخزون الفرع في التطبيق <strong>و</strong>تُرسل إلى Counterpoint كتسوية مخزون (السبب: تالف / شطب — الكود الوحيد للشطب في Counterpoint، ويعني استهلاك الفعالية). الأصناف غير المرتبطة بـ Counterpoint تبقى معلّقة وتُعاد المحاولة.",
+        "يعرض السجل تكلفة الفعالية ومن سجّلها ومتى وهل وصلت إلى Counterpoint (✓). التكلفة <strong>لا</strong> تُحتسب كهدر ولا تغيّر تكلفة البضاعة المباعة المبنية على المبيعات.",
+        "سُجّل بالخطأ؟ يستطيع المالك <strong>↩ الإلغاء</strong>: يعود المخزون في التطبيق وفي Counterpoint.",
       ],
     },
     {
@@ -26612,7 +26838,7 @@ routes.app_guide = function (u) {
     "Monthly Training Quiz": "me", "My ID": "me", "Notifications & Alerts": "me",
     "Suggestions & Complaints": "me", "Leaderboard": "me",
     "Inventory Items & Suppliers": "inventory", "Inventory Prices": "inventory", "Inventory Count (Stock Take)": "inventory",
-    "Record Purchase": "inventory", "Inventory Intelligence Engine": "inventory",
+    "Record Purchase": "inventory", "Event Stock Usage": "inventory", "Inventory Intelligence Engine": "inventory",
     "Petty Cash": "money", "Bank Ledger": "money", "Monthly Overheads": "money",
     "Maadi Deposits": "money", "Upload Sales (POS Import)": "money", "Menu & Pricing": "money",
     "Salaries & Payroll": "people", "Penalties": "people", "Staff HR Overview": "people",
@@ -26666,7 +26892,7 @@ routes.app_guide = function (u) {
       },
       screens: ["Signing In", "Clock In (Counterpoint Time Clock)", "Record Waste", "Cleaning Log",
         "Restock Alerts & Supplier Orders", "Shift Close", "Weekly Schedule", "Barista Handbook",
-        "Inventory Count (Stock Take)", "Record Purchase", "Inventory Items & Suppliers",
+        "Inventory Count (Stock Take)", "Record Purchase", "Event Stock Usage", "Inventory Items & Suppliers",
         "Inventory Intelligence Engine", "Petty Cash", "Maadi Deposits", "Bank Ledger",
         "Salaries & Payroll", "Penalties", "Staff HR Overview", "Leadership Roles",
         "Dashboards & Reports", "Training Quiz Dashboard", "Request Leave",
@@ -30847,6 +31073,30 @@ const TRAINING_QUESTIONS = [
   {"id": "sg07", "ar": "لو هتعمل Natural Ethiopian على الـ Switch، تختار أنهي طريقة وليه؟", "en": "Making a Natural Ethiopian on the Switch — which method and why?", "opts": [{"id": "a", "ar": "نقع طويل بحرارة عالية عشان يطلع أتقل", "en": "Long, hot immersion to make it heavier"}, {"id": "b", "ar": "التقطير أو الهايبرد (تقطير ثم نقع): بيحافظ على وضوح التوت والزهور، لأن الـ Natural بيستخلص بسرعة والنقع الطويل السخن يطلّعه مخمّر", "en": "Drip or hybrid (drip then immersion): keeps berries and florals clear, since a Natural extracts fast and a long hot steep makes it taste fermented"}, {"id": "c", "ar": "أي طريقة، كلهم نفس الطعم", "en": "Any method, they all taste the same"}, {"id": "d", "ar": "نقع بمية ١٠٠° عشان الاستخلاص يكمل", "en": "Immersion with 100° water to finish extraction"}], "correct": "b", "level": "core", "topic": "study_guide"},
   {"id": "sg08", "ar": "في الهايبرد بتاع الحرارتين، ليه بنستخدم مية ٧٠° في مرحلة النقع؟", "en": "In the two-temperature hybrid, why use 70° water for the steep?", "opts": [{"id": "a", "ar": "عشان المية الأبرد بتكمّل الاستخلاص وتطلّع حلاوة من غير ما تسحب المرارة", "en": "Cooler water finishes extraction and adds sweetness without pulling bitterness"}, {"id": "b", "ar": "عشان نوفّر كهربا", "en": "To save electricity"}, {"id": "c", "ar": "عشان القهوة تتقدم باردة", "en": "So the coffee is served cold"}, {"id": "d", "ar": "عشان الفلتر مايتقطعش", "en": "So the filter doesn't tear"}], "correct": "a", "level": "core", "topic": "study_guide"},
   {"id": "sg09", "ar": "في الـ Siphon، القهوة أخدت دقيقتين عشان تنزل والطعم مُرّ. إيه المشكلة والحل؟", "en": "On the Siphon, drawdown took 2 minutes and it tastes bitter. Problem and fix?", "opts": [{"id": "a", "ar": "استخلاص ناقص: اطحن أنعم", "en": "Under-extraction: grind finer"}, {"id": "b", "ar": "المية قليلة: زوّد المية", "en": "Too little water: add water"}, {"id": "c", "ar": "البن قديم: غيّر البن", "en": "Old coffee: change the beans"}, {"id": "d", "ar": "استخلاص زيادة: الطحنة ناعمة أوي أو الفلتر مسدود. اطحن أخشن ونضّف الفلتر أو غيّره", "en": "Over-extraction: grind too fine or filter clogged. Grind coarser and clean or replace the filter"}], "correct": "d", "level": "core", "topic": "study_guide"},
+  {"id": "sg10", "ar": "لو زبون عاوز حاجة خفيفة ونضيفة بحموضة مشرقة، تقترح أنهي معالجة؟", "en": "A customer wants something light and clean with bright acidity. Which processing do you suggest?", "opts": [{"id": "a", "ar": "Natural", "en": "Natural"}, {"id": "b", "ar": "Washed", "en": "Washed"}, {"id": "c", "ar": "أي واحدة، مفيش فرق", "en": "Any, no difference"}, {"id": "d", "ar": "بن محمص غامق بس", "en": "Only a dark roast"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg11", "ar": "البن بيخرج غاز CO2 بعد التحميص. لو حضّرناه بدري أوي، الكوباية تطلع إزاي؟", "en": "Coffee releases CO2 after roasting. If brewed too early, how does the cup taste?", "opts": [{"id": "a", "ar": "حامضة وغير متوازنة", "en": "Sour and unbalanced"}, {"id": "b", "ar": "مُرّة جداً", "en": "Very bitter"}, {"id": "c", "ar": "حلوة وتقيلة", "en": "Sweet and heavy"}, {"id": "d", "ar": "مفيش فرق", "en": "No difference"}], "correct": "a", "level": "core", "topic": "study_guide"},
+  {"id": "sg12", "ar": "تقريباً بعد كام يوم من التحميص يبقى البن مناسب للـ V60 / الفلتر؟", "en": "Roughly how many days after roasting is coffee right for V60 / filter?", "opts": [{"id": "a", "ar": "يوم واحد", "en": "1 day"}, {"id": "b", "ar": "من 5 إلى 14 يوم", "en": "5 to 14 days"}, {"id": "c", "ar": "من 30 إلى 40 يوم", "en": "30 to 40 days"}, {"id": "d", "ar": "بعد 3 شهور", "en": "After 3 months"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg13", "ar": "تقريباً بعد كام يوم من التحميص يبقى البن مناسب للإسبريسو؟", "en": "Roughly how many days after roasting is coffee right for espresso?", "opts": [{"id": "a", "ar": "من 7 إلى 21 يوم", "en": "7 to 21 days"}, {"id": "b", "ar": "نفس يوم التحميص", "en": "The same day"}, {"id": "c", "ar": "بعد 3 شهور", "en": "After 3 months"}, {"id": "d", "ar": "أقل من 3 أيام", "en": "Under 3 days"}], "correct": "a", "level": "core", "topic": "study_guide"},
+  {"id": "sg14", "ar": "إيه معنى \"فريش\" في الـ Specialty؟", "en": "In specialty, what does \"fresh\" mean?", "opts": [{"id": "a", "ar": "اتحمص امبارح", "en": "Roasted yesterday"}, {"id": "b", "ar": "في الفترة الصح بعد التحميص", "en": "In the right window after roasting"}, {"id": "c", "ar": "لسه ماتطحنش", "en": "Not yet ground"}, {"id": "d", "ar": "اتشرى النهارده", "en": "Bought today"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg15", "ar": "القهوة طالعة حامضة وفاضية من غير حلاوة. تعمل إيه؟", "en": "The cup is sour and empty with no sweetness. What do you do?", "opts": [{"id": "a", "ar": "اطحن أنعم أو ارفع الحرارة", "en": "Grind finer or raise the temperature"}, {"id": "b", "ar": "اطحن أخشن وقلل الحرارة", "en": "Grind coarser and lower the temperature"}, {"id": "c", "ar": "زوّد البن", "en": "Add more coffee"}, {"id": "d", "ar": "اتجاهل الموضوع", "en": "Ignore it"}], "correct": "a", "level": "core", "topic": "study_guide"},
+  {"id": "sg16", "ar": "القهوة طالعة مُرّة وناشفة. تعمل إيه؟", "en": "The cup is bitter and dry. What do you do?", "opts": [{"id": "a", "ar": "اطحن أنعم", "en": "Grind finer"}, {"id": "b", "ar": "اطحن أخشن أو قلل الحرارة أو الوقت", "en": "Grind coarser or lower the temperature or time"}, {"id": "c", "ar": "ارفع الحرارة", "en": "Raise the temperature"}, {"id": "d", "ar": "زوّد وقت النقع", "en": "Steep longer"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg17", "ar": "إيه المطلوب قبل أي تحضير؟", "en": "What is fixed before any brew?", "opts": [{"id": "a", "ar": "وزن وتوقيت بالجرام والثواني ومية مفلترة", "en": "Weigh and time in grams and seconds, with filtered water"}, {"id": "b", "ar": "نقدّر بالعين", "en": "Estimate by eye"}, {"id": "c", "ar": "مية الحنفية عادي", "en": "Tap water is fine"}, {"id": "d", "ar": "نطحن البن من الصبح", "en": "Grind in the morning for the whole day"}], "correct": "a", "level": "core", "topic": "study_guide"},
+  {"id": "sg18", "ar": "الـ Hario Switch فيه محبس. لما يبقى مقفول بيشتغل إزاي؟", "en": "The Hario Switch has a valve. When it is closed, how does it brew?", "opts": [{"id": "a", "ar": "تنقيط Drip", "en": "Drip"}, {"id": "b", "ar": "نقع Immersion", "en": "Immersion"}, {"id": "c", "ar": "ضغط Espresso", "en": "Espresso"}, {"id": "d", "ar": "Cold brew", "en": "Cold brew"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg19", "ar": "في الـ Switch Immersion مع الكولومبي: تحط إيه الأول؟", "en": "Switch Immersion with the Colombian: what goes in first?", "opts": [{"id": "a", "ar": "البن وبعدين المية", "en": "Coffee, then water"}, {"id": "b", "ar": "كل المية الأول وبعدين البن", "en": "All the water first, then the coffee"}, {"id": "c", "ar": "نص المية بس", "en": "Only half the water"}, {"id": "d", "ar": "مفيش ترتيب", "en": "No order"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg20", "ar": "الـ Natural Ethiopian على الـ Switch Immersion: نعدّل إيه؟", "en": "Natural Ethiopian on Switch Immersion: what do you change?", "opts": [{"id": "a", "ar": "نزوّد الحرارة والوقت", "en": "Raise temperature and time"}, {"id": "b", "ar": "نخفّض الحرارة (90–92°) ونقصّر النقع (1:30)", "en": "Lower the temperature (90–92°) and shorten the steep (1:30)"}, {"id": "c", "ar": "نستخدم بن أكتر", "en": "Use more coffee"}, {"id": "d", "ar": "مفيش تعديل", "en": "Nothing changes"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg21", "ar": "في الهايبرد (A) بنستخدم ٧٠° في النقع ليه؟", "en": "In Hybrid (A) why do we use 70° water for the steep?", "opts": [{"id": "a", "ar": "المية الباردة بتكمّل الاستخلاص وتزوّد الحلاوة من غير مرارة", "en": "The cooler water finishes extraction and adds sweetness without bitterness"}, {"id": "b", "ar": "عشان نوفر كهربا", "en": "To save electricity"}, {"id": "c", "ar": "عشان البن يبرد بسرعة", "en": "So the coffee cools fast"}, {"id": "d", "ar": "مفيش سبب", "en": "No reason"}], "correct": "a", "level": "core", "topic": "study_guide"},
+  {"id": "sg22", "ar": "إيه أهم تحذير أمان في الـ Siphon؟", "en": "What is the key safety rule on the Siphon?", "opts": [{"id": "a", "ar": "نشغل النار والإبريق فاضي", "en": "Heat it empty"}, {"id": "b", "ar": "ننشّف برّه الإبريق السفلي قبل التسخين ونمسكه من المقبض بس", "en": "Dry the outside of the lower bulb before heating and hold it by the handle only"}, {"id": "c", "ar": "نحط مية باردة على الإبريق السخن", "en": "Put cold water on the hot glass"}, {"id": "d", "ar": "نمسك الإبريق من الإيدين وهو سخن", "en": "Hold the hot glass by hand"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg23", "ar": "فلتر القماش بتاع الـ Siphon بنحافظ عليه إزاي؟", "en": "How do we look after the Siphon's cloth filter?", "opts": [{"id": "a", "ar": "نغسله بصابون ونجففه", "en": "Wash with soap and dry it"}, {"id": "b", "ar": "بمية بس من غير صابون ونخزنه في مية في التلاجة", "en": "Water only, no soap, stored in water in the fridge"}, {"id": "c", "ar": "نسيبه ينشف على البار", "en": "Leave it to dry on the bar"}, {"id": "d", "ar": "نغليه كل يوم", "en": "Boil it every day"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg24", "ar": "زبون قال \"عاوز نسكافيه\". إيه الرد الصح؟", "en": "A customer says \"I want Nescafé\". What is the right reply?", "opts": [{"id": "a", "ar": "\"إحنا مبنعملش نسكافيه.\"", "en": "\"We don't make Nescafé.\""}, {"id": "b", "ar": "\"أنت مش متعوّد على الـ Specialty.\"", "en": "\"You're not used to specialty.\""}, {"id": "c", "ar": "\"عندنا حاجة قريبة وأحلى — بلبن ولا من غيره؟\"", "en": "\"We have something close but nicer — with milk or without?\""}, {"id": "d", "ar": "نسكت", "en": "Say nothing"}], "correct": "c", "level": "core", "topic": "study_guide"},
+  {"id": "sg25", "ar": "زبون جديد متردد. إيه أحسن سؤال تسأله؟", "en": "A new customer is undecided. What is the best question to ask?", "opts": [{"id": "a", "ar": "\"عندنا Natural Ethiopian و Washed Colombian.\"", "en": "\"We have Natural Ethiopian and Washed Colombian.\""}, {"id": "b", "ar": "\"بتحب قهوتك تقيلة ومُرّة شوية ولا خفيفة وفاكهية؟\"", "en": "\"Do you like your coffee strong and a bit bitter, or light with a fruity taste?\""}, {"id": "c", "ar": "\"عاوز إيه؟\"", "en": "\"What do you want?\""}, {"id": "d", "ar": "\"ده بالسعر ده عشان Specialty.\"", "en": "\"It costs this because it's specialty.\""}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg26", "ar": "زبون قال \"القهوة دي حامضة!\". تقوله إيه؟", "en": "A customer says \"this coffee is sour!\". What do you say?", "opts": [{"id": "a", "ar": "\"أنت مش متعوّد على الـ Specialty.\"", "en": "\"You're not used to specialty.\""}, {"id": "b", "ar": "\"ده طبيعي في القهوة الفاكهية دي — لو عاوز أنعم جرّب الفلات وايت.\"", "en": "\"That's normal for this fruity coffee — if you'd like something smoother, try the Flat White.\""}, {"id": "c", "ar": "نرجّع الفلوس", "en": "Refund immediately"}, {"id": "d", "ar": "\"مفيش حاجة اسمها حامضة.\"", "en": "\"There's no such thing as sour.\""}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg27", "ar": "زبون سأل \"ليه الكوباية غالية؟\". إيه الرد؟", "en": "A customer asks \"why is the cup so expensive?\". What is the reply?", "opts": [{"id": "a", "ar": "\"عشان Specialty.\"", "en": "\"Because it's specialty.\""}, {"id": "b", "ar": "\"البن من مزرعة واحدة في إثيوبيا، متحمص من أسبوعين، وبنحضّره بالميزان فالطعم ثابت.\"", "en": "\"It's from a single farm in Ethiopia, roasted two weeks ago, and brewed by weight so it tastes the same every time.\""}, {"id": "c", "ar": "\"ده السعر.\"", "en": "\"That's the price.\""}, {"id": "d", "ar": "\"اسأل المدير.\"", "en": "\"Ask the manager.\""}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg28", "ar": "زبون استمتع بمشروبه. إيه الخطوة الصح؟", "en": "A customer enjoyed their drink. What is the right step?", "opts": [{"id": "a", "ar": "نسكت", "en": "Say nothing"}, {"id": "b", "ar": "نعرض عليه الكيس: \"ينفع تعمله في البيت — أطحنه لإيه؟\"", "en": "Offer the bag: \"you can make it at home — what should I grind it for?\""}, {"id": "c", "ar": "نعرض عليه خصم", "en": "Offer a discount"}, {"id": "d", "ar": "نطلب تقييم جوجل بس", "en": "Only ask for a Google review"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg29", "ar": "أي مبدأ من الـ 8 هو الأهم بالنسبة لك كباريستا؟", "en": "Which of the 8 principles is the most important for you as a barista?", "opts": [{"id": "a", "ar": "الأحداث والكابينج", "en": "Cupping events"}, {"id": "b", "ar": "باب المبتدئين: متصحّحش الزبون، رشّحله", "en": "The Beginner's Door: don't correct the customer, recommend"}, {"id": "c", "ar": "بيع الميج", "en": "Selling mugs"}, {"id": "d", "ar": "المكان التالت", "en": "The Third Place"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg30", "ar": "إيه اللي المفروض تعرفه عن كل كيس على البار؟", "en": "What must you know about every bag on the bar?", "opts": [{"id": "a", "ar": "السعر بس", "en": "Only the price"}, {"id": "b", "ar": "تاريخ التحميص وتقدر تقوله لو اتسألت", "en": "The roast date, and say it if asked"}, {"id": "c", "ar": "اسم المورد", "en": "The supplier's name"}, {"id": "d", "ar": "لون الكيس", "en": "The bag colour"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg31", "ar": "البن الإثيوبي Natural مع الـ Hybrid (A): إيه الترتيب؟", "en": "Natural Ethiopian on Hybrid (A): what is the order?", "opts": [{"id": "a", "ar": "نقع ثم تنقيط", "en": "Immersion then drip"}, {"id": "b", "ar": "تنقيط ساخن ثم نقع بمية ٧٠°", "en": "Hot drip first, then a 70° steep"}, {"id": "c", "ar": "نقع فقط", "en": "Immersion only"}, {"id": "d", "ar": "تنقيط فقط", "en": "Drip only"}], "correct": "b", "level": "core", "topic": "study_guide"},
+  {"id": "sg32", "ar": "الـ Drip على الـ Switch خلص في أقل من 2:30 والطعم حامض. الحل؟", "en": "Switch Drip finished under 2:30 and tastes sour. The fix?", "opts": [{"id": "a", "ar": "اطحن أنعم", "en": "Grind finer"}, {"id": "b", "ar": "اطحن أخشن", "en": "Grind coarser"}, {"id": "c", "ar": "قلل البن", "en": "Use less coffee"}, {"id": "d", "ar": "برّد المية", "en": "Cool the water"}], "correct": "a", "level": "core", "topic": "study_guide"},
+  {"id": "sg33", "ar": "القهوة بتبان مائية ومن غير بودي. السبب الأرجح؟", "en": "The cup is watery with no body. Most likely cause?", "opts": [{"id": "a", "ar": "بن قليل بالنسبة للمية — راجع الأوزان وارجع لـ 1:15", "en": "Too little coffee for the water — check weights and go back to 1:15"}, {"id": "b", "ar": "مية سخنة أوي", "en": "Water too hot"}, {"id": "c", "ar": "طحنة ناعمة أوي", "en": "Grind too fine"}, {"id": "d", "ar": "فلتر نضيف", "en": "Clean filter"}], "correct": "a", "level": "core", "topic": "study_guide"},
 ];
 const TRAINING_STUDY_GUIDE_IDS = TRAINING_QUESTIONS.filter(q => q.topic === "study_guide").map(q => q.id);
 
@@ -30883,25 +31133,48 @@ function trainingWrongIds(staffId, month) {
   if (!prev) return [];
   return (prev.question_ids || []).filter(id => {
     const q = TRAINING_QUESTIONS.find(x => x.id === id);
-    return q && q.topic !== "study_guide" && (prev.answers || {})[id] !== q.correct;
+    return q && (prev.answers || {})[id] !== q.correct;
   });
+}
+
+// How many Study Guide (barista guide) questions go in each monthly test, and how many fresh general ones.
+const TRAINING_GUIDE_PER_TEST = 15, TRAINING_GENERAL_PER_TEST = 5;
+// Picks this barista's guide questions for the month: ones she missed before first, then ones she has never
+// seen, then the rest at random — so every test is mostly the guide and, over a few months, all of it is covered.
+function trainingPickGuideIds(staffId, month, alreadyIn) {
+  const seen = {}, missed = {};
+  for (const quiz of (state.training_quizzes || [])) {
+    if (quiz.staff_id !== staffId || quiz.status !== "completed" || quiz.month >= month) continue;
+    for (const id of (quiz.question_ids || [])) {
+      seen[id] = (seen[id] || 0) + 1;
+      missed[id] = (quiz.answers || {})[id] !== (TRAINING_QUESTIONS.find(x => x.id === id) || {}).correct;
+    }
+  }
+  const pool = TRAINING_STUDY_GUIDE_IDS.filter(id => !(alreadyIn || []).includes(id))
+    .map(id => ({ id, k: (missed[id] ? 0 : !seen[id] ? 1 : 2) + Math.random() * 0.9 }))
+    .sort((a, b) => a.k - b.k).map(x => x.id);
+  return pool.slice(0, Math.max(0, TRAINING_GUIDE_PER_TEST - (alreadyIn || []).length));
 }
 
 function trainingBuildQuestions(staffId, level, month) {
   month = month || new Date().toISOString().slice(0, 7);
   // 1. Re-test: every question missed on last month's test comes back first.
   const retest = trainingWrongIds(staffId, month);
-  const base  = TRAINING_QUESTIONS.filter(q => q.level === level && !retest.includes(q.id));
+  const retestGuide = retest.filter(id => TRAINING_STUDY_GUIDE_IDS.includes(id));
+  const retestGeneral = retest.filter(id => !TRAINING_STUDY_GUIDE_IDS.includes(id));
+  const base  = TRAINING_QUESTIONS.filter(q => q.level === level && q.topic !== "study_guide" && !retest.includes(q.id));
   const weak  = trainingGetWeakTopics(staffId);
   // Pull remedial questions from any level that cover the weak topics
   const remedial = weak.length
     ? TRAINING_QUESTIONS.filter(q => q.level !== level && q.topic !== "study_guide" && weak.includes(q.topic) && !retest.includes(q.id))
         .slice(0, 3)
     : [];
-  // Re-test first, then 12 fresh questions, then remedial, then the Study Guide quiz at the END (always)
-  const shuffled = [...base].sort(() => Math.random() - 0.5).slice(0, 12);
+  // Re-test (general) first, a few fresh general questions, remedial, then the Barista Study Guide block at the END:
+  // last month's missed guide questions + others picked by trainingPickGuideIds (the test is mostly the guide).
+  const shuffled = [...base].sort(() => Math.random() - 0.5).slice(0, TRAINING_GENERAL_PER_TEST);
+  const guide = [...retestGuide, ...trainingPickGuideIds(staffId, month, retestGuide)];
   return {
-    ids: [...retest, ...shuffled.map(q => q.id), ...remedial.map(q => q.id), ...TRAINING_STUDY_GUIDE_IDS],
+    ids: [...retestGeneral, ...shuffled.map(q => q.id), ...remedial.map(q => q.id), ...guide],
     retest,
   };
 }
@@ -30954,6 +31227,48 @@ function trainingScoreQuiz(quiz) {
     return q && quiz.answers[id] === q.correct;
   }).length;
   return { score, topicScores, weakTopics, retestFixed, retestTotal: rt.length };
+}
+
+// Answer review: every question with what the barista chose next to the right answer (wrong ones first / only).
+function trainingReviewEl(quiz) {
+  const box = el("div", { style: { marginTop: "14px" } });
+  const qs = (quiz.question_ids || []).map(id => TRAINING_QUESTIONS.find(q => q.id === id)).filter(Boolean);
+  const isRight = q => (quiz.answers || {})[q.id] === q.correct;
+  const wrong = qs.filter(q => !isRight(q));
+  let showAll = false;
+  const list = el("div", {});
+  const toggle = el("button", { class: "btn ghost", style: { fontSize: "12px", padding: "4px 10px", minHeight: "30px" } });
+  const optOf = (q, id) => q.opts.find(o => o.id === id);
+  const ansBox = (label, o, good) => el("div", { style: { border: "2px solid " + (good ? "#16a34a" : "#dc2626"), background: good ? "#f0fdf4" : "#fff1f2",
+      borderRadius: "10px", padding: "8px 12px", marginTop: "6px" } }, [
+    el("div", { style: { fontSize: "11px", fontWeight: "800", color: good ? "#15803d" : "#b91c1c", marginBottom: "2px" } }, label),
+    o ? el("div", { style: { fontWeight: "600", direction: "rtl", textAlign: "right" } }, o.ar) : el("div", { style: { fontWeight: "600" } }, "—"),
+    o ? el("div", { class: "muted small" }, o.en) : null,
+  ]);
+  function draw() {
+    list.innerHTML = "";
+    const rows = showAll ? qs : wrong;
+    toggle.textContent = showAll ? "عرض الأخطاء فقط · Wrong only" : "عرض كل الأسئلة · Show all questions";
+    if (!rows.length) list.appendChild(el("div", { style: { color: "var(--good)", fontWeight: "700", padding: "8px 0" } }, "🌟 لا أخطاء · No wrong answers!"));
+    rows.forEach(q => {
+      const mine = (quiz.answers || {})[q.id];
+      const ok = isRight(q);
+      const card = el("div", { class: "card", style: { marginBottom: "8px" } }, [
+        el("div", { class: "chip", style: { marginBottom: "6px", display: "inline-block" } }, TRAINING_TOPIC_AR[q.topic] || q.topic),
+        el("div", { style: { fontWeight: "700", direction: "rtl", textAlign: "right" } }, q.ar),
+        el("div", { class: "muted small", style: { marginBottom: "2px" } }, q.en),
+      ]);
+      if (!ok) card.appendChild(ansBox(mine ? "✗ إجابتك · Your answer" : "✗ لم تجب · Not answered", mine ? optOf(q, mine) : null, false));
+      card.appendChild(ansBox(ok ? "✓ إجابتك صحيحة · Your answer (correct)" : "✓ الإجابة الصحيحة · Correct answer", optOf(q, q.correct), true));
+      list.appendChild(card);
+    });
+  }
+  toggle.addEventListener("click", () => { showAll = !showAll; draw(); });
+  box.appendChild(el("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px", flexWrap: "wrap", marginBottom: "6px" } }, [
+    el("div", { style: { fontWeight: "700" } }, `📋 راجع إجاباتك · Review your answers (${wrong.length} ✗ / ${qs.length})`), toggle]));
+  box.appendChild(list);
+  draw();
+  return box;
 }
 
 // ── Route: my_training (barista view) ────────────────────────
@@ -31024,6 +31339,7 @@ routes.my_training = function(u) {
       card.appendChild(el("div", { style: { color: "var(--good)", fontWeight: "600", marginTop: "8px" } },
         "🌟 ممتاز! لا توجد نقاط ضعف · Excellent! No weak topics."));
     }
+    card.appendChild(trainingReviewEl(quiz));
     wrap.appendChild(card);
   }
 
@@ -31039,7 +31355,12 @@ routes.my_training = function(u) {
         el("div", { class: "sub" }, trainingLevelLabel(q.level)),
       ]));
       row.appendChild(el("div", { style: { color: c, fontWeight: "800", fontSize: "18px" } }, `${sc}%`));
+      row.style.cursor = "pointer";
+      const rev = el("div", { style: { display: "none", marginBottom: "10px" } });
+      row.addEventListener("click", () => { if (!rev.firstChild) rev.appendChild(trainingReviewEl(q)); rev.style.display = rev.style.display === "none" ? "" : "none"; });
+      row.appendChild(el("div", { class: "muted small", style: { marginInlineStart: "8px" } }, "📋"));
       wrap.appendChild(row);
+      wrap.appendChild(rev);
     }
   }
 
@@ -31063,7 +31384,7 @@ routes.training_quiz_take = function(u) {
   }
 
   // Study Guide quiz is always at the end — add it to pending quizzes created before it existed
-  const _missingSG = TRAINING_STUDY_GUIDE_IDS.filter(id => !quiz.question_ids.includes(id));
+  const _missingSG = quiz.question_ids.some(id => TRAINING_STUDY_GUIDE_IDS.includes(id)) ? [] : trainingPickGuideIds(u.id, month, []);
   if (_missingSG.length) {
     quiz.question_ids = [...quiz.question_ids, ..._missingSG];
     quiz.updated_at = now();
@@ -31259,6 +31580,7 @@ routes.training_quiz_take = function(u) {
       body.appendChild(row);
     }
 
+    body.appendChild(trainingReviewEl(quiz));
     if ((quiz.retest_ids || []).length) {
       body.appendChild(el("div", { style: { marginTop: "12px", padding: "10px 12px", borderRadius: "8px", background: "#fef3c7", color: "#92400e", fontSize: "13px", fontWeight: "600" } },
         `🔁 إعادة الاختبار: صححت ${quiz.retest_fixed || 0} من ${quiz.retest_ids.length} · Re-test: you fixed ${quiz.retest_fixed || 0} of ${quiz.retest_ids.length} questions you missed last month`));
