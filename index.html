@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261204-346 -->
+<!-- CB_BUILD:20261204-350 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261204-346";
+  var BUILD = "20261204-350";
   (function() {
     function checkFresh() {
       try {
@@ -7224,25 +7224,48 @@ routes.event_consumption = function (u) {
 
   const activeItems = () => (state.items || []).filter(i => i.active !== false).sort((a, b) => String(a.name).localeCompare(String(b.name)));
   const inp = (attrs) => el("input", Object.assign({ style: { width: "100%", boxSizing: "border-box" } }, attrs));
-  let evName = "", evDate = today, evNote = "";
+  let evName = "", evDate = today, evNote = "", nameAuto = false;
 
   function drawForm() {
     form.innerHTML = "";
     const stock = computeStock(branch);
-    const cal = (state.special_dates || []).filter(e => e.branch === "events" && e.title).sort((a, b) => b.date.localeCompare(a.date)).slice(0, 40);
-    const dl = el("datalist", { id: "ev_names" }, [...new Set(cal.map(e => e.title))].map(t => el("option", { value: t })));
+    const calAll = (state.special_dates || []).filter(e => e.branch === "events" && e.title);
+    const dl = el("datalist", { id: "ev_names" }, [...new Set(calAll.map(e => e.title))].slice(0, 60).map(t => el("option", { value: t })));
     form.appendChild(dl);
-    form.appendChild(el("label", {}, T("Event name *","اسم الفعالية *")));
-    const nameIn = inp({ type: "text", value: evName, list: "ev_names", placeholder: T("e.g. Alma Market (pick from your calendar or type)","مثال: Alma Market (اختر من التقويم أو اكتب)") });
-    nameIn.addEventListener("input", () => {
-      evName = nameIn.value;
-      const m = cal.find(e => e.title === evName); if (m) { evDate = m.date; dateIn.value = m.date; }
-    });
-    form.appendChild(nameIn);
+    // Date first: picking it pulls that day's event name(s) from the calendar (app's saved event dates + live Google Calendar).
     form.appendChild(el("label", {}, T("Event date","تاريخ الفعالية")));
     const dateIn = inp({ type: "date", value: evDate });
-    dateIn.addEventListener("input", () => evDate = dateIn.value);
     form.appendChild(dateIn);
+    form.appendChild(el("label", {}, T("Event name *","اسم الفعالية *")));
+    const nameIn = inp({ type: "text", value: evName, list: "ev_names", placeholder: T("Pulled from the calendar when you pick the date — or type","يُسحب من التقويم عند اختيار التاريخ — أو اكتب") });
+    nameIn.addEventListener("input", () => { evName = nameIn.value; nameAuto = false; });
+    form.appendChild(nameIn);
+    const chips = el("div", { style: { display: "flex", gap: "6px", flexWrap: "wrap", marginTop: "6px" } });
+    const status = el("div", { class: "muted small", style: { marginTop: "4px" } });
+    form.appendChild(chips); form.appendChild(status);
+    const pick = (t) => { evName = t; nameIn.value = t; nameAuto = true; };
+    async function pullEvents(d) {
+      chips.innerHTML = ""; status.textContent = "";
+      if (!d) return;
+      const found = new Set(calAll.filter(e => e.date === d).map(e => e.title));
+      const render = () => {
+        const names = [...found];
+        chips.innerHTML = "";
+        if (names.length > 1) names.forEach(t => chips.appendChild(el("button", { class: "chip", style: { cursor: "pointer" }, onClick: () => pick(t) }, t)));
+        if (names.length === 1 && (!evName.trim() || nameAuto)) pick(names[0]);
+        status.textContent = names.length ? T(`📅 ${names.length} calendar event(s) on ${d}${names.length > 1 ? " — tap one" : ""}`, `📅 ${names.length} فعالية في التقويم بتاريخ ${d}${names.length > 1 ? " — اختر واحدة" : ""}`)
+          : T("No calendar event on this date — type the name.","لا توجد فعالية في التقويم بهذا التاريخ — اكتب الاسم.");
+      };
+      render();
+      try {
+        const live = await fetchCalEventsRange(d, d);
+        if (evDate !== d) return;   // date changed while fetching
+        live.filter(e => e.date === d && e.summary).forEach(e => found.add(e.summary));
+        render();
+      } catch (e) { if (evDate === d && !found.size) status.textContent += " (" + T("calendar not reachable","التقويم غير متاح") + ")"; }
+    }
+    dateIn.addEventListener("input", () => { evDate = dateIn.value; if (nameAuto) { evName = ""; nameIn.value = ""; } pullEvents(evDate); });
+    pullEvents(evDate);
 
     form.appendChild(el("div", { style: { fontWeight: "700", margin: "14px 0 6px" } }, T("What was consumed","ما تم استهلاكه")));
     lines.forEach((ln, idx) => {
