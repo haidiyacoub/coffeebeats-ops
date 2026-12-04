@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261203-342 -->
+<!-- CB_BUILD:20261204-329 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261203-342";
+  var BUILD = "20261204-329";
   (function() {
     function checkFresh() {
       try {
@@ -17375,6 +17375,10 @@ function getCalendarContext(dateStr) {
 }
 
 // ── Coffee Beats Events Calendar — shared constants/helpers ─────────────
+// Fallback Calendar API key so a fresh/never-synced device (iPad, phone) still shows events.
+// state.gcal_api_key (set via Schedule → Connect Calendar, synced) wins when present.
+const CB_GCAL_DEFAULT_KEY = "AIzaSyALklb6lFVXnblKGAgdE8b63maf045RkqA";
+function gcalKey() { return ((state.gcal_api_key || "").trim()) || CB_GCAL_DEFAULT_KEY; }
 const CB_CAL_ID = "c_2f564847884c6daa36066faf75962669f717c476550c0e8acc94c19120aa8c6b@group.calendar.google.com";
 
 function calItemDate(item) {
@@ -17396,7 +17400,7 @@ function calApiHour(dtStr) {
 /** Fetch all CB Events calendar entries between isoFrom and isoTo (YYYY-MM-DD).
  *  Returns [{date, summary, startHour}] or throws. */
 async function fetchCalEventsRange(isoFrom, isoTo) {
-  const apiKey = (state.gcal_api_key || "").trim();
+  const apiKey = gcalKey();
   if (!apiKey) throw new Error("No Google Calendar API key — add it in the Schedule page → Connect Calendar.");
   const tMax = new Date(isoTo + "T00:00:00");
   tMax.setDate(tMax.getDate() + 1);
@@ -17428,7 +17432,7 @@ async function fetchCalEventsRange(isoFrom, isoTo) {
  *  per-site override the way desktop browsers do). The API call has no such dependency.
  *  Returns [{date, summary, allDay, startHour, location}] or throws. */
 async function fetchGCalAgenda(calId, isoFrom, isoTo) {
-  const apiKey = (state.gcal_api_key || "").trim();
+  const apiKey = gcalKey();
   if (!apiKey) throw new Error("No API key");
   const tMax = new Date(isoTo + "T00:00:00");
   tMax.setDate(tMax.getDate() + 1);
@@ -17734,7 +17738,7 @@ routes.roster = function (u) {
     gcIframeSlot.innerHTML = "";
     gcIframeSlot.appendChild(el("div", { class: "muted small", style: { padding: "16px" } }, "⏳ Loading events…"));
 
-    if (!(state.gcal_api_key || "").trim()) {
+    if (!gcalKey()) {
       if (reqId !== gcLoadSeq) return;
       gcIframeSlot.innerHTML = "";
       gcIframeSlot.appendChild(el("div", { class: "muted small", style: { padding: "16px" } }, [
@@ -17996,7 +18000,7 @@ routes.roster = function (u) {
   // CB_CAL_ID, calItemDate, calApiHour defined at module scope above
 
   async function loadCalEvents() {
-    const apiKey = (state.gcal_api_key || "").trim();
+    const apiKey = gcalKey();
     if (!apiKey) {
       calStatus = "no_key";
       calStatusEl.textContent = "⚠ Enter your Google Calendar API key above and click Connect.";
