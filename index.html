@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261204-350 -->
+<!-- CB_BUILD:20261205-175 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261204-350";
+  var BUILD = "20261205-175";
   (function() {
     function checkFresh() {
       try {
@@ -1603,6 +1603,7 @@ function migrateState(s) {
   s.suggestions         = s.suggestions   || []; // team suggestions & complaints for monthly meetings
   s.special_dates       = s.special_dates || []; // custom events: Zawya screenings, Maadi events, etc.
   s.external_baristas   = s.external_baristas || []; // outsourced staff for events: [{id, name, daily_rate, notes, active}]
+  s.event_extra_revenue = s.event_extra_revenue || []; // owner-only: [{id, date, title, amount, by, by_name, at}] — manually added revenue from a Coffee Beats Events day, shown as a separate ops-only line on the P&L (never folded into Total revenue, so it doesn't create a Counterpoint-vs-ops variance)
   s.order_items         = s.order_items   || []; // File 2: per-line items from "Branch order items Month Year"
   s.orders              = s.orders        || []; // File 3: per-order barista attribution from "Branch orders Month Year"
   s.settings.team_code           = s.settings.team_code           || "coffeeteam2026";
@@ -1660,6 +1661,7 @@ function migrateState(s) {
   s.deleted_overtime_logs   = s.deleted_overtime_logs   || [];
   s.deleted_maadi_deposits  = s.deleted_maadi_deposits  || [];
   s.deleted_special_dates   = s.deleted_special_dates   || [];
+  s.deleted_event_extra_revenue = s.deleted_event_extra_revenue || [];
   s.deleted_overheads       = s.deleted_overheads       || [];
   s.deleted_photo_log       = s.deleted_photo_log       || [];
   s.deleted_training_quizzes = s.deleted_training_quizzes || [];
@@ -2056,7 +2058,7 @@ const STATE_CHUNKS = {
   // eventually blow the 1 MB Firestore doc limit and fail every sync. They are now
   // month-sharded (see MONTH_SHARDED / _syncMonthShards / the pull migration below).
   suggestions:   ["suggestions", "deleted_suggestions"],
-  roster:        ["rosters", "branch_closures", "morning_open_overrides", "roaster_schedules", "maadi_deposits", "special_dates", "external_baristas"],
+  roster:        ["rosters", "branch_closures", "morning_open_overrides", "roaster_schedules", "maadi_deposits", "special_dates", "external_baristas", "event_extra_revenue"],
   hr:            ["salaries", "salary_loans", "sick_leave_deductions", "leave_overage_waivers", "overtime_logs", "penalties", "deleted_penalties", "leaves", "deleted_salary_loans", "deleted_sick_leave_deductions", "deleted_leaves", "deleted_salaries"],
   hr_meta:       ["barista_dates", "salary_snapshots", "staff_ids"], // per-barista history + ID uploads (URLs), kept separate to avoid crowding hr chunk
   overhead:      ["overheads", "overhead_presets", "overhead_monthly_amts", "overhead_preset_history", "overhead_custom_cats", "overhead_cat_overrides", "maintenance_config", "loan_payments"],
@@ -2079,7 +2081,8 @@ const STATE_CHUNKS = {
   admin_trash: ["deleted_petty_cash", "deleted_bank_ledger", "deleted_overtime_logs",
                 "deleted_maadi_deposits", "deleted_special_dates", "deleted_overheads",
                 "deleted_photo_log", "deleted_training_quizzes", "deleted_cleaning_logs",
-                "deleted_shift_closes", "deleted_signin_stamps", "deleted_snapshots"],
+                "deleted_shift_closes", "deleted_signin_stamps", "deleted_snapshots",
+                "deleted_event_extra_revenue"],
   // Append-only audit trail of Data Management edits — see _dmApplyEdit.
   audit: ["edit_log"],
 };
@@ -2749,6 +2752,9 @@ const DATA_LOG_TYPES = [
   { key: "special_dates", trashKey: "deleted_special_dates", labelEn: "Special date", labelAr: "موعد خاص",
     dateOf: r => r.date, byOf: r => r.by_name || "—",
     summaryOf: r => `${r.title || "—"} · ${r.branch || ""}` },
+  { key: "event_extra_revenue", trashKey: "deleted_event_extra_revenue", labelEn: "Event extra revenue", labelAr: "إيراد إيفنت إضافي",
+    dateOf: r => r.date, byOf: r => r.by_name || "—",
+    summaryOf: r => `${money(r.amount)} · ${r.title || "—"}` },
   { key: "overheads", trashKey: "deleted_overheads", labelEn: "Overhead", labelAr: "مصروف ثابت",
     dateOf: r => r.date, byOf: r => r.by_name || "—",
     summaryOf: r => `${r.label || r.category || "—"} · ${money(r.amount)}`,
@@ -17515,7 +17521,15 @@ const ROSTER_DAY_LABELS_AR = { sun:"الأحد", mon:"الإثنين", tue:"ال
 function isBranchClosed(branch, dateStr) {
   const b = String(branch || "").toLowerCase();
   if (branchOutsideLifecycle(b, dateStr)) return true;
-  return (state.branch_closures || []).some(c => c.date === dateStr && String(c.branch || "").toLowerCase() === b);
+  if ((state.branch_closures || []).some(c => c.date === dateStr && String(c.branch || "").toLowerCase() === b)) return true;
+  // A Coffee Beats Events day pulls the whole Maadi team off-site to run it, so Maadi
+  // itself is effectively closed that day — detected straight from the Coffee Beats
+  // Events calendar (state.special_dates, branch "events"), no manual closure needed.
+  if (b === "maadi" && isMaadiEventClosureDate(dateStr)) return true;
+  return false;
+}
+function isMaadiEventClosureDate(dateStr) {
+  return (state.special_dates || []).some(e => e.branch === "events" && e.date === dateStr);
 }
 function rosterDayLabel(day) { return T(ROSTER_DAY_LABELS[day], ROSTER_DAY_LABELS_AR[day]); }
 const ROSTER_SHIFTS = ["morning","night"];
@@ -18373,9 +18387,45 @@ routes.roster = function (u) {
           branchLabel = branch === "ox" ? "OX" : T(branch[0].toUpperCase() + branch.slice(1), branchLabelAr(branch));
           shiftsForBranch = branch === "ox" ? ["morning"] : ROSTER_SHIFTS;
         }
-        const closedRec = branch === "events" ? null : (state.branch_closures || []).find(c => c.date === dayDateStr && c.branch === branch);
+        const manualClosedRec = branch === "events" ? null : (state.branch_closures || []).find(c => c.date === dayDateStr && c.branch === branch);
+        // Maadi auto-closes on any Coffee Beats Events day — the team is off-site running it,
+        // so no stamp/waste/cleaning/penalty is expected at the branch. Detected live from the
+        // calendar (calEv) or from the persisted events special-date, no manual toggle needed.
+        const autoEventClosed = branch === "maadi" && !manualClosedRec &&
+          (!!(calEvents.find(e => e.date === dayDateStr)) || isMaadiEventClosureDate(dayDateStr));
+        const closedRec = manualClosedRec || (autoEventClosed ? { auto: true } : null);
         const branchHdr = el("div", { class: "muted small", style: { textTransform:"uppercase", letterSpacing:"1px", marginTop: "8px", marginBottom: "4px", display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" } }, [el("span", {}, branchLabel)]);
-        if (branch !== "events") {
+        // Owner-only: add this event's extra revenue to the total P&L. Kept out of Counterpoint
+        // entirely — stored separately (state.event_extra_revenue) and surfaced on the Dashboard
+        // P&L as its own line + small total, so it never touches Total revenue and never creates
+        // a Counterpoint-vs-ops variance.
+        if (branch === "events" && u.role === "owner") {
+          const existingRev = (state.event_extra_revenue || []).find(r => r.date === dayDateStr);
+          const revInp = el("input", { type: "number", min: "0", step: "0.01", placeholder: "0",
+            value: existingRev ? String(existingRev.amount) : "", style: { width: "100px", textTransform: "none" } });
+          const revSaveBtn = el("button", { class: "btn ghost", style: { padding: "2px 10px", fontSize: "11px", textTransform: "none", letterSpacing: "0" } }, T("Save","حفظ"));
+          revSaveBtn.addEventListener("click", () => {
+            const amt = Math.round((Number(revInp.value) || 0) * 100) / 100;
+            state.event_extra_revenue = state.event_extra_revenue || [];
+            const rec = state.event_extra_revenue.find(r => r.date === dayDateStr);
+            if (amt > 0) {
+              const sc = stamp();
+              if (rec) { rec.amount = amt; rec.title = calEv.summary; rec.by = sc.by; rec.by_name = sc.by_name; rec.at = sc.at; }
+              else state.event_extra_revenue.push({ id: uuid(), date: dayDateStr, title: calEv.summary, amount: amt, by: sc.by, by_name: sc.by_name, at: sc.at });
+            } else if (rec) {
+              state.event_extra_revenue = state.event_extra_revenue.filter(r => r !== rec);
+              recordDeletion(rec.id);
+            }
+            saveState();
+            toast(T("Saved — added to this month's P&L (owner-only line, Counterpoint untouched).","تم الحفظ — أُضيف لإجمالي الشهر في الP&L (سطر خاص بالمالك فقط، Counterpoint لم يتأثر)."), "ok");
+            draw();
+          });
+          branchHdr.appendChild(el("label", { style: { display: "inline-flex", alignItems: "center", gap: "5px", textTransform: "none", letterSpacing: "0" } },
+            [T("💰 Add to total P&L (owner only):","💰 أضف لإجمالي الP&L (المالك فقط):"), revInp, revSaveBtn]));
+        }
+        if (branch !== "events" && autoEventClosed) {
+          branchHdr.appendChild(el("span", { class: "pill warn" }, T("🔒 Closed — event day","🔒 مغلق — يوم فعالية")));
+        } else if (branch !== "events") {
           if (canEdit) {
             const cb = el("input", { type: "checkbox" });
             cb.checked = !!closedRec;
@@ -18439,7 +18489,9 @@ routes.roster = function (u) {
         card.appendChild(branchHdr);
         if (closedRec) {
           card.appendChild(el("div", { class: "muted small", style: { marginLeft: "4px" } },
-            T(`Closed — no penalties or calculations expected. Marked by ${closedRec.by_name || "?"}.`, `مغلق — لا خصومات ولا حسابات. بواسطة ${closedRec.by_name || "?"}.`)));
+            closedRec.auto
+              ? T(`Closed — Coffee Beats Events day, the team is off-site. No stamp, waste log, cleaning log, penalty or KPI deduction expected.`, `مغلق — يوم فعالية Coffee Beats، الفريق في الخارج. لا بصمة ولا سجل هدر ولا سجل نظافة ولا خصومات ولا مؤشرات متوقعة.`)
+              : T(`Closed — no penalties or calculations expected. Marked by ${closedRec.by_name || "?"}.`, `مغلق — لا خصومات ولا حسابات. بواسطة ${closedRec.by_name || "?"}.`)));
           continue;
         }
         // OX: one morning shift (9:00–18:00) staffed by 2 baristas → two slots.
@@ -19692,6 +19744,14 @@ routes.dashboard = function (u, params) {
     return { grossRevenue, afterVat, venueShare, maadiProfitShareOwed, revenue, cogs, cogsAtItemPrice, salesAtItemPrice, cogsPct, overheadsTotal, salariesTotal, depreciation, totalOpex, grossProfit, netProfit, npPct };
   }
 
+  // Owner-only: extra revenue added by hand per Coffee Beats Events day (see the roster's
+  // events tile). Kept out of Counterpoint and out of "Total revenue" on purpose — it would
+  // otherwise create a variance between Counterpoint's branch sales and the ops P&L at month
+  // end. Surfaced here as its own small line + total instead.
+  const eventRevenueForMonth = (month) => (state.event_extra_revenue || [])
+    .filter(r => String(r.date || "").slice(0, 7) === month)
+    .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+
   const trendCard = el("div", { class: "card", style: { marginTop: "10px" } });
   trendCard.appendChild(el("h2", {}, "Net profit % by month — Maadi, OX & combined"));
   const trendMonths = [...new Set([...salesIndex.keys()].map(k => k.slice(k.indexOf("|")+1)))]
@@ -19779,6 +19839,24 @@ routes.dashboard = function (u, params) {
       const dash = () => el("td", { class: "num muted" }, "—");
       const negCell = (v) => el("td", { class: "num" }, v ? "−" + money(Math.round(v)) : "—");
 
+      // Owner-only: extra revenue from Coffee Beats Events (added by hand on the roster's
+      // events tile). It is NOT part of Total revenue above — Counterpoint never sees it, so
+      // keeping it out of that line avoids a Counterpoint-vs-ops variance. Shown instead as
+      // its own small line + a small combined total, visible to the owner only.
+      const eventRevenue = Number(opts.eventRevenue) || 0;
+      const eventRevenueRows = (u && u.role === "owner" && opts.eventRevenue != null) ? [
+        el("tr", { style: { background: "rgba(16,185,129,0.07)" } }, [
+          el("td", { class: "muted" }, "🎪 Events extra revenue (owner only — not in Counterpoint)"),
+          dash(), dash(),
+          el("td", { class: "num" }, eventRevenue ? money(Math.round(eventRevenue)) : "—"),
+        ]),
+        el("tr", { style: { fontWeight: "700", background: "rgba(16,185,129,0.07)" } }, [
+          el("td", { class: "muted" }, "Small total — revenue incl. events (owner only)"),
+          dash(), dash(),
+          el("td", { class: "num" }, money(Math.round((cGross || 0) + eventRevenue))),
+        ]),
+      ] : [];
+
       // Year-total blocks stay fully expanded; each month is a collapsible row that
       // shows only its Net profit line until clicked open.
       const collapsible = !opts.total;
@@ -19787,6 +19865,7 @@ routes.dashboard = function (u, params) {
       // the always-visible Net profit line, plus the Maadi profit-share memo after it).
       const detailRows = [
         el("tr", {}, [ el("td", {}, "Total revenue"), moneyCell(mGross), moneyCell(zGross), moneyCell(cGross || null) ]),
+        ...eventRevenueRows,
         el("tr", {}, [ el("td", { class: "muted" }, "Revenue after 14% VAT"), moneyCell(mAfterVat), moneyCell(zAfterVat), moneyCell(cAfterVat || null) ]),
         el("tr", {}, [ el("td", {}, "COGS % (on net price)"), cogsPctCell(maadiPnl ? maadiPnl.cogsPct : null), cogsPctCell(zawyaPnl ? zawyaPnl.cogsPct : null), cogsPctCell(cCogsPct) ]),
         el("tr", {}, [ el("td", { class: "muted" }, "Venue revenue share — OX 10%"), dash(), negCell(zVenue), negCell(cVenue || null) ]),
@@ -19835,12 +19914,14 @@ routes.dashboard = function (u, params) {
       // total block exactly like a month.
       const mk = () => ({ grossRevenue: 0, afterVat: 0, revenue: 0, netProfit: 0, venueShare: 0, maadiProfitShareOwed: 0, cogsAtItemPrice: 0, salesAtItemPrice: 0, cogsPct: null });
       const yMaadi = mk(); const yZawya = mk();
-      let yHasMaadi = false, yHasZawya = false, yLoan = 0;
+      let yHasMaadi = false, yHasZawya = false, yLoan = 0, yEventRevenue = 0;
       for (const m of monthsInYear) {
         const maadiPnl = salesIndex.has("maadi|"+m) ? computeMonthPnL("maadi", m) : null;
         const zawyaPnl = salesIndex.has("ox|"+m) ? computeMonthPnL("ox", m) : (!zawyaHidden() && salesIndex.has("zawya|"+m)) ? computeMonthPnL("zawya", m) : null;
         const loan = loanForMonth(m);
         yLoan += loan;
+        const mEventRevenue = eventRevenueForMonth(m);
+        yEventRevenue += mEventRevenue;
         combinedNetByMonth.set(m, (maadiPnl ? maadiPnl.netProfit : 0) + (zawyaPnl ? zawyaPnl.netProfit : 0) - loan);
 
         for (const [pnl, acc, flag] of [[maadiPnl, yMaadi, "M"], [zawyaPnl, yZawya, "Z"]]) {
@@ -19851,11 +19932,11 @@ routes.dashboard = function (u, params) {
           acc.venueShare += pnl.venueShare; acc.maadiProfitShareOwed += pnl.maadiProfitShareOwed;
           acc.cogsAtItemPrice += pnl.cogsAtItemPrice; acc.salesAtItemPrice += pnl.salesAtItemPrice;
         }
-        pushBlock(m, maadiPnl, zawyaPnl, { loan });
+        pushBlock(m, maadiPnl, zawyaPnl, { loan, eventRevenue: mEventRevenue });
       }
       yMaadi.cogsPct = yMaadi.salesAtItemPrice ? (yMaadi.cogsAtItemPrice / yMaadi.salesAtItemPrice) * 100 : null;
       yZawya.cogsPct = yZawya.salesAtItemPrice ? (yZawya.cogsAtItemPrice / yZawya.salesAtItemPrice) * 100 : null;
-      pushBlock(`${y} total (Jan–Dec)`, yHasMaadi ? yMaadi : null, yHasZawya ? yZawya : null, { total: true, loan: yLoan });
+      pushBlock(`${y} total (Jan–Dec)`, yHasMaadi ? yMaadi : null, yHasZawya ? yZawya : null, { total: true, loan: yLoan, eventRevenue: yEventRevenue });
     }
     trendCard.appendChild(el("table", {}, [
       el("thead", {}, el("tr", {}, ["", "Maadi", "OX", "Combined"].map((h,i) => el("th", i > 0 ? { class: "num" } : {}, h)))),
@@ -24851,7 +24932,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "Equipment" },
         { type: "bullets", items: ["☐ Espresso machine", "☐ Grinder", "☐ Water pump", "☐ Water gallons", "☐ Ice box", "☐ Ice cubes"] },
         { type: "subheader", text: "Supplies" },
-        { type: "bullets", items: ["☐ Paper cups (4, 8 and 12 oz)", "☐ Plastic cups (16 oz)", "☐ Lids for the paper and plastic cups", "☐ Sugar (white and brown)", "☐ Napkins", "☐ Straws", "☐ Stirrers"] },
+        { type: "bullets", items: ["☐ Paper cups (4, 8 and 12 oz)", "☐ Plastic cups (16 oz)", "☐ Lids for the paper and plastic cups", "☐ Sugar (white and brown)", "☐ Napkins", "☐ Straws", "☐ Stirrers", "☐ Business cards"] },
         { type: "subheader", text: "Ingredients" },
         { type: "bullets", items: ["☐ Espresso beans", "☐ Turkish coffee", "☐ Milk", "☐ Condensed milk", "☐ Salted caramel sauce", "☐ Tea (English Breakfast – green – mint)"] },
         { type: "subheader", text: "Barista Tools" },
@@ -24869,7 +24950,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "المعدات" },
         { type: "bullets", items: ["☐ مكنة القهوة", "☐ الطاحونة", "☐ طلمبة المية", "☐ جالونات مية", "☐ الآيس بوكس", "☐ تلج مكعبات"] },
         { type: "subheader", text: "المستلزمات" },
-        { type: "bullets", items: ["☐ أكواب ورق (٤ و ٨ و ١٢ أونص)", "☐ أكواب بلاستيك (١٦ أونص)", "☐ أغطية للأكواب الورق والبلاستيك", "☐ سكر (أبيض وبني)", "☐ مناديل", "☐ شفاطات", "☐ مقلبات"] },
+        { type: "bullets", items: ["☐ أكواب ورق (٤ و ٨ و ١٢ أونص)", "☐ أكواب بلاستيك (١٦ أونص)", "☐ أغطية للأكواب الورق والبلاستيك", "☐ سكر (أبيض وبني)", "☐ مناديل", "☐ شفاطات", "☐ مقلبات", "☐ كروت بزنس"] },
         { type: "subheader", text: "الخامات" },
         { type: "bullets", items: ["☐ بن الإسبريسو", "☐ بن تركي", "☐ لبن", "☐ لبن مكثف", "☐ صوص سولتد كراميل", "☐ شاي (إنجليش بريكفاست – أخضر – نعناع)"] },
         { type: "subheader", text: "أدوات الباريستا" },
