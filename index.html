@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261205-175 -->
+<!-- CB_BUILD:20261207-280 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261205-175";
+  var BUILD = "20261207-280";
   (function() {
     function checkFresh() {
       try {
@@ -18410,8 +18410,8 @@ routes.roster = function (u) {
             const rec = state.event_extra_revenue.find(r => r.date === dayDateStr);
             if (amt > 0) {
               const sc = stamp();
-              if (rec) { rec.amount = amt; rec.title = calEv.summary; rec.by = sc.by; rec.by_name = sc.by_name; rec.at = sc.at; }
-              else state.event_extra_revenue.push({ id: uuid(), date: dayDateStr, title: calEv.summary, amount: amt, by: sc.by, by_name: sc.by_name, at: sc.at });
+              if (rec) { rec.amount = amt; rec.title = calEvLabel; rec.by = sc.by; rec.by_name = sc.by_name; rec.at = sc.at; }
+              else state.event_extra_revenue.push({ id: uuid(), date: dayDateStr, title: calEvLabel, amount: amt, by: sc.by, by_name: sc.by_name, at: sc.at });
             } else if (rec) {
               state.event_extra_revenue = state.event_extra_revenue.filter(r => r !== rec);
               recordDeletion(rec.id);
