@@ -4106,6 +4106,32 @@ const CP_ING_ALIAS = { chocolatesauce: "Dark Chocolate Sauce",
   coffeetype4: "Coffee Type 4 · Colombia Popayán", colombian: "Coffee Type 4 · Colombia Popayán", colombiancoffee: "Coffee Type 4 · Colombia Popayán", coffeetype4colombian: "Coffee Type 4 · Colombia Popayán", colombiapopayan: "Coffee Type 4 · Colombia Popayán", colombiapopayn: "Coffee Type 4 · Colombia Popayán",
   decafcoffee: "Decaf Coffee · Moonlight", decaf: "Decaf Coffee · Moonlight", moonlight: "Decaf Coffee · Moonlight", decafmoonlight: "Decaf Coffee · Moonlight" };
 const VAT_RATE = 1.14;   // Counterpoint prices are ex-VAT; the ops menu is VAT-inclusive
+// Paymob card-machine fee, read off the Paymob dashboard (Dec 2026): ~1.65% of each card payment
+// (1.45% + 14% VAT), minimum EGP 0.66 per payment. Only CARD payments pay it — not cash, InstaPay or Talabat.
+const CARD_FEE_RATE = 0.0165, CARD_FEE_MIN = 0.66;
+const cardFeeOn = (amt) => (amt > 0 ? Math.max(CARD_FEE_MIN, amt * CARD_FEE_RATE) : 0);
+// Card data per branch+month lives on state.sales_meta (written when Counterpoint months are built).
+function _cardMeta(branch, month) {
+  let hit = null;
+  for (const m of (state.sales_meta || [])) if (m.branch === branch && m.month === month && m.takings != null) hit = m;
+  return hit;
+}
+// Paymob fees for one branch + month (0 when the month has no Counterpoint tender data, e.g. Foodics months).
+function cardFeesForMonth(branch, month) { const m = _cardMeta(branch, month); return m ? (Number(m.card_fee) || 0) : 0; }
+// Share of takings paid by card — the latest 2 months with Counterpoint data, one branch or all.
+// Used to spread the card fee over per-item margins. Falls back to 1 (every sale by card) with no data.
+function cardShare(branch) {
+  const rows = (state.sales_meta || []).filter(m => m.takings > 0 && (!branch || m.branch === branch));
+  const months = [...new Set(rows.map(m => m.month))].sort().slice(-2);
+  let card = 0, tot = 0;
+  for (const mo of months) for (const b of [...new Set(rows.filter(r => r.month === mo).map(r => r.branch))]) {
+    const m = _cardMeta(b, mo); if (m) { card += Number(m.card_sales) || 0; tot += Number(m.takings) || 0; }
+  }
+  if (tot > 0) return card / tot;
+  return branch ? cardShare() : 1;   // no data for this branch: use all branches, else assume card
+}
+// Expected Paymob fee on one item at its VAT-inclusive menu price, weighted by the card share.
+const itemCardFee = (priceInclVat, branch) => (Number(priceInclVat) || 0) * CARD_FEE_RATE * cardShare(branch);
 let _cpUsageMemo = null;
 const _cpNrm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 function lastSnapshotTs() {
@@ -16394,7 +16420,8 @@ async function cpBuildMonth(branch, month) {
   (state.menu || []).forEach(mi => { if (mi.pos_sku) menuCat[mi.pos_sku] = mi.category || ""; menuCat["n:" + _cpNrm(mi.name)] = mi.category || ""; });
   const num = (x) => Number(x) || 0, r2 = (x) => Math.round(x * 100) / 100;
   const agg = new Map(), orderItems = [], orders = [];
-  const st = { salesInMonth: 0, used: 0, noLines: 0, fullRefunds: 0, partialRefunds: 0, excludedLines: 0, excludedNet: 0, excludedGross: 0, first: "", last: "" };
+  const st = { salesInMonth: 0, used: 0, noLines: 0, fullRefunds: 0, partialRefunds: 0, excludedLines: 0, excludedNet: 0, excludedGross: 0, first: "", last: "",
+    takings: 0, cardSales: 0, cardCount: 0, cardFee: 0 };
   for (const doc of salesSnap.docs) {
     const s = doc.data();
     if (s.kind === "refund.created") continue;   // the original sale already carries its refunded amount
@@ -16403,6 +16430,16 @@ async function cpBuildMonth(branch, month) {
     if (date.slice(0, 7) !== month) continue;
     if (CP_GO_LIVE[branch] && date < CP_GO_LIVE[branch]) continue;   // 3–12 Nov Maadi test sales: those days are Foodics
     st.salesInMonth++;
+    { // Takings by tender (net of refunds) — card payments carry the Paymob fee, charged per payment.
+      const tt = num(s.total), tr = num(s.refundedTotal);
+      const tk = s.refunded === true ? 0 : (tt > 0 && tr > 0 ? Math.max(0, 1 - tr / tt) : 1);
+      const tenders = Array.isArray(s.tenders) && s.tenders.length ? s.tenders : [{ tender: s.tender, amount: s.total }];
+      for (const x of tenders) {
+        const amt = num(x.amount) * tk;
+        st.takings += amt;
+        if (String(x.tender || "").toLowerCase() === "card" && amt > 0) { st.cardSales += amt; st.cardCount++; st.cardFee += cardFeeOn(amt); }
+      }
+    }
     if (!Array.isArray(s.lines) || !s.lines.length) { st.noLines++; continue; }
     const total = num(s.total), refunded = num(s.refundedTotal);
     if (s.refunded === true || (total > 0 && refunded >= total)) { st.fullRefunds++; continue; }
@@ -16436,6 +16473,7 @@ async function cpBuildMonth(branch, month) {
   }
   const sales = [...agg.values()].map(a => ({ ...a, qty: r2(a.qty), gross: r2(a.gross), net: r2(a.net), discount: r2(a.discount) }));
   st.excludedNet = r2(st.excludedNet); st.excludedGross = r2(st.excludedGross);
+  st.takings = r2(st.takings); st.cardSales = r2(st.cardSales); st.cardFee = r2(st.cardFee);
   return { branch, month, sales, orderItems, orders, stats: st, netTotal: r2(sales.reduce((a, x) => a + x.net, 0)) };
 }
 // One branch-day of Counterpoint takings, grouped the way the shift-close form asks for them.
@@ -16549,7 +16587,8 @@ async function cpAutoRefreshSales(force) {
           const sig = (rows) => rows.length + "|" + Math.round(rows.reduce((a, x) => a + (Number(x.net) || Number(x.net_sales) || 0) + (Number(x.qty) || 0), 0) * 100);
           const old = (state.sales || []).filter(r => (r.date || "").startsWith(mo) && (r.branch || "").toLowerCase() === br && r.src === "cp");
           if (sig(built.sales) === sig(old.map(r => ({ net: r.net_sales, qty: r.qty })))
-              && (state.order_items || []).filter(i => i.branch === br && i.month === mo).length === built.orderItems.length) continue;
+              && (state.order_items || []).filter(i => i.branch === br && i.month === mo).length === built.orderItems.length
+              && (!built.stats.takings || (_cardMeta(br, mo) || {}).takings === built.stats.takings)) continue;   // also rebuild when card data is missing/stale
           cpCommitMonth(built); changed = true;
         } catch (e) { /* branch has no Counterpoint location / offline: skip */ }
       }
@@ -16578,9 +16617,13 @@ function cpCommitMonth(b) {
   for (const r of b.orderItems) state.order_items.push({ id: uuid(), batch, at: s.at, by: s.by, by_name: s.by_name, src: "cp", branch, month, ...r });
   state.orders = (state.orders || []).filter(o => !(o.branch === branch && o.month === month));
   for (const r of b.orders) if (r.barista_name) state.orders.push({ id: uuid(), batch, at: s.at, by: s.by, by_name: s.by_name, src: "cp", branch, month, ...r });
-  if (branch === "zawya" && (b.stats.excludedNet > 0 || b.stats.excludedGross > 0)) {
-    state.sales_meta = (state.sales_meta || []).filter(m => !(m.branch === "zawya" && m.month === month));
-    state.sales_meta.push({ id: uuid(), batch, branch: "zawya", month, excluded_net: b.stats.excludedNet, excluded_gross: b.stats.excludedGross });
+  const hasExcl = branch === "zawya" && (b.stats.excludedNet > 0 || b.stats.excludedGross > 0);
+  if (hasExcl || b.stats.takings > 0) {
+    state.sales_meta = (state.sales_meta || []).filter(m => !(m.branch === branch && m.month === month));
+    const meta = { id: uuid(), batch, branch, month };
+    if (hasExcl) { meta.excluded_net = b.stats.excludedNet; meta.excluded_gross = b.stats.excludedGross; }
+    if (b.stats.takings > 0) { meta.takings = b.stats.takings; meta.card_sales = b.stats.cardSales; meta.card_count = b.stats.cardCount; meta.card_fee = b.stats.cardFee; }
+    state.sales_meta.push(meta);
   }
   saveState();
 }
@@ -16840,14 +16883,15 @@ routes.sales_import = function (u) {
     const normName = (s) => String(s||"").normalize("NFD").replace(/[̀-ͯ]/g,"").toLowerCase().replace(/\([^)]*\)/g," ").replace(/[^a-z0-9]+/g," ").replace(/\s+/g," ").trim();
     const menuByName = new Map(state.menu.map(m => [normName(m.name), m]));
     const tbl2 = el("table", {}, [
-      el("thead", {}, el("tr", {}, ["Item","Qty Sold","Unit Price (incl. VAT)","COGS% (net)","Margin% (net)"].map(h=>el("th",{},h)))),
+      el("thead", {}, el("tr", {}, ["Item","Qty Sold","Unit Price (incl. VAT)","COGS% (net)","Margin% (net, after card fee)"].map(h=>el("th",{},h)))),
       el("tbody", {}, topItems.map(([name, qty]) => {
         const m = menuByName.get(normName(name));
         const price = m?.price_egp || (parsedOrderItems.rows.find(r=>r.name===name)?.unit_price) || 0;
         const cost  = m?.cost_egp || 0;
         const netP = m?.price_egp ? price / 1.14 : price;   // menu price is VAT-inclusive; cost % is on the net price
         const cogsPct   = (netP && cost) ? (cost/netP*100) : null;
-        const marginPct = (netP && cost) ? ((netP-cost)/netP*100) : null;
+        const fee = itemCardFee(price, detected.branch);   // expected Paymob fee, weighted by card share
+        const marginPct = (netP && cost) ? ((netP-cost-fee)/netP*100) : null;
         return el("tr", {}, [
           el("td", {}, name),
           el("td", { class:"num" }, String(qty)),
@@ -18923,7 +18967,8 @@ routes.menu = function (u) {
     const items = state.menu.filter(m => q === "" || m.name.toLowerCase().includes(q)).slice(0, 300);
     for (const m of items) {
       const netPrice = m.price_egp ? m.price_egp / 1.14 : 0;   // cost % / margin are measured on the price before 14% VAT
-      const margin = (netPrice && m.cost_egp) ? ((netPrice - m.cost_egp) / netPrice * 100) : null;
+      // Margin after the expected Paymob card fee (1.65% × the share of takings paid by card).
+      const margin = (netPrice && m.cost_egp) ? ((netPrice - m.cost_egp - itemCardFee(m.price_egp)) / netPrice * 100) : null;
       list.appendChild(el("div", { class: "row", onClick: () => editMenu(m) }, [
         el("div", { class: "grow" }, [
           el("div", { class: "title" }, m.name),
@@ -19734,14 +19779,15 @@ routes.dashboard = function (u, params) {
     // — see branchSalaryForMonth / getStaffSalaryBranch. Set in Monthly Overheads → Staff salaries.
     const salariesTotal = branchSalaryForMonth(bKey, month);
     const depreciation = equipmentDepForMonth(bKey, month);   // OX/new equipment spread monthly
-    const totalOpex = overheadsTotal + salariesTotal + venueShare + depreciation;
+    const cardFees = cardFeesForMonth(bKey, month);            // Paymob fee on card payments (Counterpoint months)
+    const totalOpex = overheadsTotal + salariesTotal + venueShare + depreciation + cardFees;
 
     const grossProfit = revenue - cogs;
     const netProfit = grossProfit - totalOpex;
     const npPct = revenue ? (netProfit / revenue) * 100 : null;
     // Maadi's 10%-of-profit location fee — accrued for visibility, never deducted (see above).
     const maadiProfitShareOwed = bKey === "maadi" ? Math.max(0, netProfit) * 0.10 : 0;
-    return { grossRevenue, afterVat, venueShare, maadiProfitShareOwed, revenue, cogs, cogsAtItemPrice, salesAtItemPrice, cogsPct, overheadsTotal, salariesTotal, depreciation, totalOpex, grossProfit, netProfit, npPct };
+    return { grossRevenue, afterVat, venueShare, maadiProfitShareOwed, revenue, cogs, cogsAtItemPrice, salesAtItemPrice, cogsPct, overheadsTotal, salariesTotal, depreciation, cardFees, totalOpex, grossProfit, netProfit, npPct };
   }
 
   // Owner-only: extra revenue added by hand per Coffee Beats Events day (see the roster's
@@ -19823,6 +19869,9 @@ routes.dashboard = function (u, params) {
       const zVenue = zawyaPnl ? zawyaPnl.venueShare : null;
       const cVenue = gv(maadiPnl, "venueShare") + gv(zawyaPnl, "venueShare");
       const mShareOwed = maadiPnl ? maadiPnl.maadiProfitShareOwed : null;
+      const mCard = maadiPnl ? maadiPnl.cardFees : null;
+      const zCard = zawyaPnl ? zawyaPnl.cardFees : null;
+      const cCard = gv(maadiPnl, "cardFees") + gv(zawyaPnl, "cardFees");
 
       // Per-branch margin = retained net profit ÷ retained revenue. Combined splits into
       // an operating margin (before the loan) and a net margin (after it).
@@ -19869,6 +19918,7 @@ routes.dashboard = function (u, params) {
         el("tr", {}, [ el("td", { class: "muted" }, "Revenue after 14% VAT"), moneyCell(mAfterVat), moneyCell(zAfterVat), moneyCell(cAfterVat || null) ]),
         el("tr", {}, [ el("td", {}, "COGS % (on net price)"), cogsPctCell(maadiPnl ? maadiPnl.cogsPct : null), cogsPctCell(zawyaPnl ? zawyaPnl.cogsPct : null), cogsPctCell(cCogsPct) ]),
         el("tr", {}, [ el("td", { class: "muted" }, "Venue revenue share — OX 10%"), dash(), negCell(zVenue), negCell(cVenue || null) ]),
+        el("tr", {}, [ el("td", { class: "muted" }, "Card fees — Paymob 1.65% (card payments)"), negCell(mCard), negCell(zCard), negCell(cCard || null) ]),
         el("tr", {}, [ el("td", {}, "EBITDA margin %"), pctCell(mMargin), pctCell(zMargin), pctCell(cOpMargin) ]),
         el("tr", {}, [ el("td", {}, "Operating margin %"), pctCell(mMargin), pctCell(zMargin), pctCell(cOpMargin) ]),
         el("tr", {}, [ el("td", { class: "muted" }, "Loan interest"), dash(), dash(), negCell(loan) ]),
@@ -19912,7 +19962,7 @@ routes.dashboard = function (u, params) {
       const monthsInYear = trendMonths.filter(m => m.slice(0,4) === y);
       // Year accumulators shaped like a computeMonthPnL result so pushBlock treats the
       // total block exactly like a month.
-      const mk = () => ({ grossRevenue: 0, afterVat: 0, revenue: 0, netProfit: 0, venueShare: 0, maadiProfitShareOwed: 0, cogsAtItemPrice: 0, salesAtItemPrice: 0, cogsPct: null });
+      const mk = () => ({ grossRevenue: 0, afterVat: 0, revenue: 0, netProfit: 0, venueShare: 0, cardFees: 0, maadiProfitShareOwed: 0, cogsAtItemPrice: 0, salesAtItemPrice: 0, cogsPct: null });
       const yMaadi = mk(); const yZawya = mk();
       let yHasMaadi = false, yHasZawya = false, yLoan = 0, yEventRevenue = 0;
       for (const m of monthsInYear) {
@@ -19929,7 +19979,7 @@ routes.dashboard = function (u, params) {
           if (flag === "M") yHasMaadi = true; else yHasZawya = true;
           acc.grossRevenue += pnl.grossRevenue; acc.afterVat += pnl.afterVat;
           acc.revenue += pnl.revenue; acc.netProfit += pnl.netProfit;
-          acc.venueShare += pnl.venueShare; acc.maadiProfitShareOwed += pnl.maadiProfitShareOwed;
+          acc.venueShare += pnl.venueShare; acc.maadiProfitShareOwed += pnl.maadiProfitShareOwed; acc.cardFees += pnl.cardFees || 0;
           acc.cogsAtItemPrice += pnl.cogsAtItemPrice; acc.salesAtItemPrice += pnl.salesAtItemPrice;
         }
         pushBlock(m, maadiPnl, zawyaPnl, { loan, eventRevenue: mEventRevenue });
@@ -20482,7 +20532,9 @@ routes.dashboard = function (u, params) {
     // figure so it stays visible in the KPI cards even though it's not the margin base.
     const revenueAfterShares = hasVenueShare(branch) ? revenueAfterVat - venueShare : null;
     const depreciation = branch === "events" ? 0 : rangeMonths.reduce((t, m) => t + equipmentDepForMonth(branch, m), 0);
-    const totalOpex = overheadsTotal + salariesTotal + venueShare + depreciation;
+    // Paymob fee on card payments, from Counterpoint tenders (months imported from CSV/Foodics have none).
+    const cardFees = branch === "events" ? 0 : rangeMonths.reduce((t, m) => t + cardFeesForMonth(branch, m), 0);
+    const totalOpex = overheadsTotal + salariesTotal + venueShare + depreciation + cardFees;
 
     // ---------- KEY METRICS ----------
     const cogs = cogsSales; // sales-derived (use theoretical if you prefer — see note on P&L card)
@@ -20549,8 +20601,8 @@ routes.dashboard = function (u, params) {
       ]),
       el("div", { class: "muted small", style: { marginTop: "8px" } },
         hasVenueShare(branch)
-          ? `Revenue ${money(revenue)} → after 14% VAT ${money(plRevenue)} (margin base) − COGS ${money(cogs)} − Overheads ${money(overheadsTotal)} − Salaries ${money(salariesTotal)}${depreciation ? ` − Equipment ${money(depreciation)}` : ""} − OX venue share ${money(venueShare)} = Net ${money(netProfit)}. CB keeps ${money(revenueAfterShares)} of OX's after-VAT sales; the 10% venue cut is treated as an operating cost, not a reduction to revenue, so it's inside this net and every margin.`
-          : `Revenue ${money(revenue)} → after 14% VAT ${money(plRevenue)} (margin base) − COGS ${money(cogs)} − Overheads ${money(overheadsTotal)} − Salaries ${money(salariesTotal)}${depreciation ? ` − Equipment ${money(depreciation)}` : ""} = Net ${money(netProfit)}. Maadi's deal is 10% of profit (${money(maadiProfitShareOwed)} for this period) — never invoiced or paid, so it is not deducted here.`),
+          ? `Revenue ${money(revenue)} → after 14% VAT ${money(plRevenue)} (margin base) − COGS ${money(cogs)} − Overheads ${money(overheadsTotal)} − Salaries ${money(salariesTotal)}${depreciation ? ` − Equipment ${money(depreciation)}` : ""}${cardFees ? ` − Card fees ${money(cardFees)}` : ""} − OX venue share ${money(venueShare)} = Net ${money(netProfit)}. CB keeps ${money(revenueAfterShares)} of OX's after-VAT sales; the 10% venue cut is treated as an operating cost, not a reduction to revenue, so it's inside this net and every margin.`
+          : `Revenue ${money(revenue)} → after 14% VAT ${money(plRevenue)} (margin base) − COGS ${money(cogs)} − Overheads ${money(overheadsTotal)} − Salaries ${money(salariesTotal)}${depreciation ? ` − Equipment ${money(depreciation)}` : ""}${cardFees ? ` − Card fees ${money(cardFees)}` : ""} = Net ${money(netProfit)}. Maadi's deal is 10% of profit (${money(maadiProfitShareOwed)} for this period) — never invoiced or paid, so it is not deducted here.`),
     ]));
 
     // ---------- P&L reconciliation ----------
@@ -20570,7 +20622,7 @@ routes.dashboard = function (u, params) {
     ].filter(Boolean)));
 
     // ---------- Overheads breakdown ----------
-    if (ohRows.length || salariesTotal > 0 || venueShare > 0 || depreciation > 0) {
+    if (ohRows.length || salariesTotal > 0 || venueShare > 0 || depreciation > 0 || cardFees > 0) {
       const card = el("div", { class: "card", style: { marginTop: "14px" } });
       card.appendChild(el("h2", {}, `Overheads + salaries — ${rangeLabel}`));
       for (const o of ohRows) {
@@ -20610,6 +20662,17 @@ routes.dashboard = function (u, params) {
             el("div", { class: "muted small" }, "Bill amount ÷ useful life, spread monthly (Finance → Equipment Register)"),
           ]),
           el("div", { class: "v" }, money(depreciation)),
+        ]));
+      }
+      if (cardFees > 0) {
+        const cm = rangeMonths.map(m => _cardMeta(branch, m)).filter(Boolean);
+        const cs = cm.reduce((t, m) => t + (Number(m.card_sales) || 0), 0), cn = cm.reduce((t, m) => t + (Number(m.card_count) || 0), 0);
+        card.appendChild(el("div", { class: "kv" }, [
+          el("div", { class: "k" }, [
+            el("span", {}, "Card fees — Paymob"),
+            el("div", { class: "muted small" }, `1.65% of ${money(cs)} card payments (${cn} payments, min EGP 0.66 each) · from Counterpoint tenders`),
+          ]),
+          el("div", { class: "v" }, money(cardFees)),
         ]));
       }
       card.appendChild(el("div", { class: "hr" }));
@@ -26640,13 +26703,13 @@ routes.app_guide = function (u) {
       en_steps: [
         "Owner/accountant screen holding the price and cost of every menu item, used across the Dashboard for margin and profitability figures.",
         "Uploading a cost/price spreadsheet <strong>fully replaces</strong> the menu list — it does not merge with what's there, so always upload the complete, current file.",
-        "Items can also be added, edited, or deleted individually. Margin is shown per item as <em>(price − cost) ÷ price</em> — color-coded green above 60%, amber above 40%, red below that.",
+        "Items can also be added, edited, or deleted individually. Margin is shown per item as <em>(net price − cost − card fee) ÷ net price</em> — the card fee is Paymob's 1.65% × the share of sales paid by card — color-coded green above 60%, amber above 40%, red below that.",
         "A <strong>Merge duplicates</strong> tool cleans up items that got uploaded twice under slightly different names.",
       ],
       ar_steps: [
         "شاشة للمالك والمحاسب تحتوي سعر وتكلفة كل صنف في المنيو، وتُستخدم في لوحة التقارير لحساب الهامش والربحية.",
         "رفع ملف تكلفة/سعر <strong>يستبدل قائمة المنيو بالكامل</strong> — لا يدمجها مع الموجود، لذا ارفع دائماً الملف الكامل والمحدَّث.",
-        "يمكن أيضاً إضافة أو تعديل أو حذف الأصناف يدوياً. الهامش يُعرض لكل صنف كـ <em>(السعر − التكلفة) ÷ السعر</em> — أخضر فوق 60%، كهرماني فوق 40%، أحمر أقل من ذلك.",
+        "يمكن أيضاً إضافة أو تعديل أو حذف الأصناف يدوياً. الهامش يُعرض لكل صنف كـ <em>(السعر الصافي − التكلفة − رسوم البطاقة) ÷ السعر الصافي</em> — رسوم البطاقة هي 1.65% من Paymob × نسبة المبيعات المدفوعة بالبطاقة — أخضر فوق 60%، كهرماني فوق 40%، أحمر أقل من ذلك.",
         "أداة <strong>دمج التكرارات</strong> تنظف الأصناف التي رُفعت مرتين بأسماء مختلفة قليلاً.",
       ],
     },
