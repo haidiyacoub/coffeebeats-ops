@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261207-280 -->
+<!-- CB_BUILD:20261209-820 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261207-280";
+  var BUILD = "20261209-820";
   (function() {
     function checkFresh() {
       try {
@@ -11136,18 +11136,6 @@ routes.petty_cash = function (u) {
   card.appendChild(el("div", { class: "muted small", style: { textTransform: "uppercase", letterSpacing: "1px" } }, T("Petty cash — overall float","العهدة النقدية — الرصيد الإجمالي")));
   card.appendChild(el("div", { style: { fontSize: "30px", fontWeight: "700", color: poolBal < PETTY_CASH_ALERT ? "var(--bad)" : "var(--ink)" } }, money(poolBal)));
   card.appendChild(el("div", { class: "muted small" }, T(`Weekly outflow: ${money(weeklyExpenditure("combined"))}`, `المصروف الأسبوعي: ${money(weeklyExpenditure("combined"))}`)));
-  // Where this week's spend went, by branch
-  {
-    const wk = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
-    const byBr = {};
-    for (const p of state.petty_cash) {
-      if (p.is_test || (p.at || "") < wk || (Number(p.amount) || 0) >= 0) continue;
-      const k = (p.branch && p.branch !== "pool") ? p.branch : "";
-      if (k) byBr[k] = (byBr[k] || 0) + Math.abs(Number(p.amount) || 0);
-    }
-    const parts = Object.keys(byBr).map(k => `${k === "maadi" ? T("Maadi","معادي") : k.toUpperCase()} ${money(byBr[k])}`);
-    if (parts.length) card.appendChild(el("div", { class: "muted small" }, T("This week by branch: ","هذا الأسبوع حسب الفرع: ") + parts.join(" · ")));
-  }
   const _cbTopped = pettyCashToppedUp("combined", _pcMonth);
   const _cbResetDay = pettyCashResetDay(_pcMonth);
   card.appendChild(el("div", { class: "muted small" }, _cbResetDay
