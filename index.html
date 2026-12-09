@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261209-257 -->
+<!-- CB_BUILD:20261209-513 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261209-257";
+  var BUILD = "20261209-513";
   (function() {
     function checkFresh() {
       try {
@@ -7317,7 +7317,7 @@ routes.event_consumption = function (u) {
       const opts = evUnitOptions(it);
       if (it && !opts.some(o => o[0] === ln.unit)) ln.unit = opts[0][0];
       const q = (ln.filter || "").trim().toLowerCase();
-      const list = activeItems().filter(i => i.id === ln.itemId || !q || cbMatch(i.name, q)).slice(0, 60);
+      const list = activeItems().filter(i => i.id === ln.itemId || !q || cbMatch(i.name, q));   // no cap: a 60-item limit used to hide Tea / sugar packets
       const search = inp({ type: "search", value: ln.filter || "", placeholder: T("🔍 Search item (coffee, milk…)","🔍 ابحث عن صنف (قهوة، حليب…)") });
       const sel = el("select", { style: { width: "100%", marginTop: "4px" } }, [el("option", { value: "" }, T("— pick item —","— اختر الصنف —")),
         ...list.map(i => el("option", { value: i.id, selected: i.id === ln.itemId ? "true" : null }, `${i.name}  ·  ${fmtQty(stock[i.id] || 0, i.unit)}`))]);
