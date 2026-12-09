@@ -316,14 +316,15 @@ export default {
 
       if (url.pathname === '/sync' || url.pathname === '/push') {
         const user = await verifyFirebaseUser(env, req);
-        const allowed = ['owner', 'manager', 'accountant'];
+        const allowed = ['owner', 'manager', 'accountant', 'head_barista'];
         if (!user || !allowed.includes(user.role)) return json({ error: 'not allowed' }, 403);
+        if (url.pathname === '/sync' && user.role === 'head_barista') return json({ error: 'not allowed' }, 403);
         if (url.pathname === '/sync') return json({ ok: true, docs: await pullAll(env, true) });
 
         // /push  { type: 'product'|'customer'|'sale', payload: {...} }
         const { type, payload } = await req.json();
         // Managers and accountants may only RECEIVE stock (a purchase); every other write is owner-only.
-        const receiveOnly = type === 'adjust' && user.role !== 'owner' && payload && payload.reasonCode === 'RECEIVE' && Number(payload.delta) > 0;
+        const receiveOnly = type === 'adjust' && user.role !== 'owner' && user.role !== 'head_barista' && payload && payload.reasonCode === 'RECEIVE' && Number(payload.delta) > 0;
         // Event stock usage (events sold without the till): a negative DAMAGE adjustment keyed 'cb-ev-…' is allowed for managers/accountants too.
         const eventUse = type === 'adjust' && user.role !== 'owner' && payload && payload.reasonCode === 'DAMAGE' && Number(payload.delta) < 0 && String(payload.idempotencyKey || '').startsWith('cb-ev-');
         if (user.role !== 'owner' && type !== 'reasons' && !receiveOnly && !eventUse) return json({ error: 'only the owner can write to Counterpoint' }, 403);
