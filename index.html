@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261209-235 -->
+<!-- CB_BUILD:20261209-257 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261209-235";
+  var BUILD = "20261209-257";
   (function() {
     function checkFresh() {
       try {
@@ -879,7 +879,7 @@ const BRANCH_LIFECYCLE = {
   ox:    { setup: "2026-11-11", open: "2099-12-31" }  // placeholder: OX not operational until Haïdi says so
 };
 const ALL_BRANCHES = ["maadi", "ox", "zawya"];
-const BRANCH_LABELS = { maadi: "Maadi", zawya: "Zawya (archive)", ox: "OX" };
+const BRANCH_LABELS = { maadi: "Maadi", zawya: "Zawya (archive)", ox: "OX", events: "🎪 Events" };
 // From 2026-12-01 Zawya is hidden everywhere in the app (Haïdi, 2026-11-30: "I don't want to see Zawya
 // anywhere"). Its records stay in Firestore untouched — nothing deleted or re-keyed — they are just no
 // longer shown, offered in pickers, or counted in dashboards/P&L. Remove this switch to bring it back.
@@ -9816,10 +9816,15 @@ routes.purchase_new = function (u) {
 
   // "Both branches" tab — for shared costs (marketing, agency, software) that
   // belong to Maadi and Zawya together. Only offered to users who manage both.
-  const canBothBranches = (u.branches || []).includes("maadi") && ((u.branches || []).includes("ox") || (u.branches || []).includes("zawya"));
-  const pickerBranches = canBothBranches ? [...u.branches, "both"] : u.branches;
+  const isMgmt = u.role === "owner" || u.role === "accountant";
+  const baseBranches = isMgmt ? activeBranches() : shownBranches(u.branches || []);
+  const canBothBranches = baseBranches.length > 1;
+  // Event purchases are registered under Maadi (the stock goes into Maadi's inventory); the event's usage is
+  // later deducted from Maadi via Event Stock Usage. So there is no separate Events option here.
+  const pickerBranches = [...baseBranches, ...(canBothBranches ? ["both"] : [])];
+  const costOnly = () => branch === "both";
 
-  let branch = u.branches[0];
+  let branch = baseBranches[0] || u.branches[0];
   let splitZawyaPct = 50;   // OX's share when branch === "both"; Maadi gets the rest
   let supplier = "";
   let paid_by = "petty_cash";
@@ -9838,15 +9843,25 @@ routes.purchase_new = function (u) {
   // Receipt photos — initialized once, re-appended on each draw()
   const receiptPhotoField = makePhotoField({ label: T("Receipt photo(s)","صورة/صور الفاتورة"), formLabel: "Purchase Receipt" });
 
-  const branchPicker = makeBranchPicker(pickerBranches, () => branch, b => {
-    branch = b;
+  // Branch dropdown (replaces the old branch tabs): pick Maadi, OX, or 🔀 Both branches.
+  const branchSel = el("select", {});
+  shownBranches(pickerBranches).forEach(b => {
+    const label = b === "both" ? T("🔀 Both branches (shared cost, split)","🔀 الفرعان معاً (تكلفة مشتركة، مقسومة)") : b === "events" ? T("🎪 Events (separate from branches)","🎪 الفعاليات (منفصلة عن الفروع)") : branchLabel(b);
+    branchSel.appendChild(el("option", { value: b }, label));
+  });
+  branchSel.value = branch;
+  branchSel.addEventListener("change", () => {
+    branch = branchSel.value;
     // Both-branches purchases are shared costs only — coerce every line to "Other".
-    if (b === "both") lines.forEach(l => {
+    if (costOnly()) lines.forEach(l => {
       l.kind = "other"; l.amount = l.amount || 0; l.description = l.description || "";
     });
     draw();
   });
-  wrap.appendChild(branchPicker);
+  wrap.appendChild(el("div", { class: "card" }, [
+    el("label", {}, T("Branch","الفرع")),
+    branchSel,
+  ]));
 
   const form = el("div", { class: "stack" });
   wrap.appendChild(form);
@@ -9970,7 +9985,7 @@ routes.purchase_new = function (u) {
       form.appendChild(card);
 
       // Line type selector — hidden for both-branches purchases (Other only)
-      if (branch !== "both") {
+      if (!costOnly()) {
         card.appendChild(el("label", {}, T(`Line ${idx+1} — Type`, `بند ${idx+1} — النوع`)));
         const typeSel = el("select", {}, [
           el("option", { value: "inventory", selected: ln.kind === "inventory" ? "true" : null }, T("Inventory item (milk, coffee, etc.)","صنف مخزون (حليب، قهوة، إلخ)")),
@@ -10123,7 +10138,7 @@ routes.purchase_new = function (u) {
     });
 
     form.appendChild(el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } }, [
-      branch !== "both" ? el("button", {
+      !costOnly() ? el("button", {
         class: "btn secondary",
         onClick: () => {
           lines.push({ kind: "inventory", inv_item_id: null, purchase_unit: "", pack_size: 0, purchase_qty: 1, unit_price: 0, expiry_date: "", note: "" });
@@ -10198,11 +10213,11 @@ routes.purchase_new = function (u) {
   async function submit() {
     if (!supplier) return toast(T("Enter supplier name","أدخل اسم المورد"), "error");
     if (no_receipt && !no_receipt_reason.trim()) return toast(T("Enter a reason for submitting without a receipt","أدخل سبب الإرسال بدون فاتورة"), "error");
-    if (branch === "both" && lines.some(l => l.kind === "inventory")) {
+    if (costOnly() && lines.some(l => l.kind === "inventory")) {
       return toast(T("Both-branches purchases can only have 'Other' (shared-cost) lines.","مشتريات الفرعين معاً تقبل بنود 'أخرى' (تكلفة مشتركة) فقط."), "error");
     }
     // Mandatory inventory item: every purchase (except shared both-branches costs) must pick the item from the dropdown.
-    if (branch !== "both" && (!lines.some(l => l.kind === "inventory") || lines.some(l => l.kind === "inventory" && !l.inv_item_id))) {
+    if (!costOnly() && (!lines.some(l => l.kind === "inventory") || lines.some(l => l.kind === "inventory" && !l.inv_item_id))) {
       return showSelectItemWarning();
     }
     for (const ln of lines) {
@@ -10365,7 +10380,7 @@ routes.purchase_new = function (u) {
     // Tell the user what stock each inventory line just added to (expected = last count + purchases since).
     try {
       const invLines = outLines.filter(l => l.kind === "inventory" && l.inv_item_id && l.qty_canonical);
-      if (invLines.length && branch !== "both") {
+      if (invLines.length && !costOnly()) {
         const st = computeStock(branch);
         toast(invLines.map(l => `${l.item_name}: +${l.qty_canonical} ${l.unit} → ${Math.round((st[l.inv_item_id] || 0) * 100) / 100} ${l.unit}`).join(" · "));
       }
@@ -14236,7 +14251,7 @@ function calcHBIncentive(person, month) {
     const target = cfg.maadi_target || 80000;
     const sales  = state.sales.filter(s => {
       const b = String(s.branch || "").toLowerCase();
-      return b.includes("maadi") && (s.date || "").slice(0,7) === month;
+      return b.includes("maadi") && (s.date || "").slice(0,7) === month && !isEventSaleDate(s.date);
     }).reduce((sum, s) => sum + (Number(s.net_sales) || 0), 0);
     const met    = sales >= target;
     const bonus  = met ? Math.round(sales * rate) : 0;
@@ -14540,10 +14555,8 @@ routes.overheads = function (u) {
   wrap.appendChild(el("div", { class:"card", style:{ display:"flex", gap:"12px", alignItems:"center", flexWrap:"wrap", marginTop:"12px" } }, [
     el("span", { class:"muted small", style:{fontWeight:"600"} }, "Month"),
     monthInput,
-    el("button", { class:"btn secondary", style:{marginLeft:"auto"}, onClick:()=>addOverhead("marketing_fees","maadi") }, "➕ Maadi marketing/misc"),
-    el("button", { class:"btn secondary", onClick:()=>addOverhead("marketing_fees","ox") }, "➕ OX marketing/misc"),
     ...(reportBranches().includes("ox") ? [
-      el("button", { class:"btn secondary", onClick:()=>addOverhead("renovation","ox") }, "➕ OX renovation / transport / setup"),
+      el("button", { class:"btn secondary", style:{marginLeft:"auto"}, onClick:()=>addOverhead("renovation","ox") }, "➕ OX renovation / transport / setup"),
     ] : []),
     el("div", { class:"muted small", style:{ flexBasis:"100%", marginTop:"2px" } },
       "Tip: inside the ➕ form, set Branch to 🔀 Both branches to split one amount across Maadi + OX, and pick a “Paid from” to auto-record the petty-cash / bank payment."),
@@ -15131,9 +15144,9 @@ routes.overheads = function (u) {
       .map(c => ({ label: c.label, value: c.value }));
     const branchOptions = [
       { label: "🏠 Maadi", value: "maadi" },
-      ...(reportBranches().includes("ox") ? [{ label: "🏢 OX", value: "ox" }] : []),
       { label: "🏢 OX", value: "ox" },
       { label: "🔀 Both branches — enter one amount, auto-split", value: "both" },
+      { label: "🎪 Events (separate from branches)", value: "events" },
     ];
     const paidFromOptions = [
       { label: "— not tracked (P&L only) —", value: "" },
@@ -15296,7 +15309,7 @@ routes.overhead_log_new = function (u) {
   } else {
     for (const o of mine) {
       const brLabel = o.branch === "maadi" ? T("🏠 Maadi","🏠 المعادي")
-                    : o.branch === "zawya" ? T("🏢 Zawya (archive)","🏢 Zawya (أرشيف)") : o.branch === "ox" ? T("🏢 OX","🏢 OX") : o.branch;
+                    : o.branch === "zawya" ? T("🏢 Zawya (archive)","🏢 Zawya (أرشيف)") : o.branch === "ox" ? T("🏢 OX","🏢 OX") : o.branch === "events" ? T("🎪 Events","🎪 الفعاليات") : o.branch;
       list.appendChild(el("div", { class: "kv" }, [
         el("div", { class: "k" }, [
           el("div", {}, `${overheadCatLabel(o.category)}${o.label ? " — " + o.label : ""}`),
@@ -15332,6 +15345,7 @@ routes.overhead_log_new = function (u) {
       ...(myBranches.includes("ox") ? [{ label: "🛍️ OX", value: "ox" }] : []),
       ...(myBranches.length > 1
         ? [{ label: "🔀 Both branches — enter one amount, auto-split", value: "both" }] : []),
+      { label: "🎪 Events (separate from branches)", value: "events" },
     ];
     const paidFromOptions = [
       { label: "— not tracked (P&L only) —", value: "" },
@@ -17573,6 +17587,8 @@ function isBranchClosed(branch, dateStr) {
   if (b === "maadi" && isMaadiEventClosureDate(dateStr)) return true;
   return false;
 }
+// Maadi sales rows on a Coffee Beats Events day belong to Events, not to the Maadi branch.
+function isEventSaleDate(raw) { try { return isMaadiEventClosureDate(normalizeDate(raw).slice(0, 10)); } catch (e) { return false; } }
 function isMaadiEventClosureDate(dateStr) {
   return (state.special_dates || []).some(e => e.branch === "events" && e.date === dateStr);
 }
@@ -19720,6 +19736,7 @@ routes.dashboard = function (u, params) {
     const bKey = branchKey(branchArg);
     const monthSales = state.sales.filter(s => branchKey(s.branch) === bKey
       && normalizeDate(s.date).slice(0,7) === month
+      && !(bKey === "maadi" && isEventSaleDate(s.date))
       && !isBranchItemExcluded(bKey, s.category, s.item));
     const grossRevenue = monthSales.reduce((s,r) => s + (Number(r.net_sales)||0), 0);
     // 14% VAT comes off the top at BOTH branches (Zawya deducts it per-sale; Maadi pays it
@@ -19748,7 +19765,7 @@ routes.dashboard = function (u, params) {
       }
       return m;
     };
-    const orderItemsInMonth = (state.order_items || []).filter(i => branchKey(i.branch) === bKey && i.month === month);
+    const orderItemsInMonth = (state.order_items || []).filter(i => branchKey(i.branch) === bKey && i.month === month && !(bKey === "maadi" && i.date && isEventSaleDate(i.date)));
     const qtyByItem = new Map();
     for (const i of orderItemsInMonth) {
       const k = normName(i.name);
@@ -20316,8 +20333,20 @@ routes.dashboard = function (u, params) {
         .sort((a,b) => a.date.localeCompare(b.date));
       diag.appendChild(el("div", { style: { fontSize: "20px", fontWeight: "700" } }, `🎪 ${evName}`));
       diag.appendChild(el("div", { class: "muted small", style: { marginTop: "4px" } },
-        evDayCount ? `${evDayCount} event day(s) in range · sourced from Maadi sales data` : "No event dates in this range — sync from Calendar or add them in Schedule → Special Dates"));
+        evDayCount ? `${evDayCount} event day(s) in range · sales moved out of Maadi (Maadi's till on event days)` : "No event dates in this range — sync from Calendar or add them in Schedule → Special Dates"));
       if (_evCfg.notes) diag.appendChild(el("div", { class: "muted small" }, _evCfg.notes));
+      // Costs logged directly against Events (Overheads → Branch = 🎪 Events, plus Event Stock Usage). Separate from Maadi + OX.
+      {
+        const inM = (d) => { const m = String(d || "").slice(0, 7); return m >= monthFrom && m <= monthTo; };
+        const evOv = (state.overheads || []).filter(o => notTest(o) && o.branch === "events" && inM(o.date || o.month));
+        const evPu = (state.event_consumption || []).filter(r => !r.is_test && !r.voided_at && inM(r.event_date));
+        const ovT = evOv.reduce((a, o) => a + (Number(o.amount) || 0), 0), puT = evPu.reduce((a, r) => a + evRecCost(r), 0);
+        diag.appendChild(el("div", { class: "card", style: { marginTop: "8px" } }, [
+          el("div", { style: { fontWeight: "700" } }, T("🎪 Events costs (not part of any branch)", "🎪 تكاليف الفعاليات (خارج أي فرع)")),
+          el("div", { class: "muted small" }, T(`Overheads ${money(ovT)} (${evOv.length}) · Stock used ${money(Math.round(puT))} (${evPu.length}) · Total ${money(ovT + puT)}`,
+            `مصروفات ${money(ovT)} (${evOv.length}) · مخزون مستهلك ${money(Math.round(puT))} (${evPu.length}) · الإجمالي ${money(ovT + puT)}`)),
+        ]));
+      }
       if (evDayCount) {
         const pills = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" } });
         _evEntries.forEach(e => pills.appendChild(el("span", { class: "chip" }, `${e.date}${e.title ? " · " + e.title : ""}`)));
@@ -20379,13 +20408,14 @@ routes.dashboard = function (u, params) {
     const sales = state.sales.filter(s => {
       if (branch === "events") return branchKey(s.branch) === "maadi" && _isEventDay(s.date);
       const excluded = isBranchItemExcluded(branch, s.category, s.item);
-      return branchKey(s.branch) === branch && inRange(s.date) && !excluded;
+      return branchKey(s.branch) === branch && inRange(s.date) && !excluded && !(branch === "maadi" && _isEventDay(s.date));
     });
+    // Waste + stock purchases stay with Maadi (the stock is Maadi's); only sales move to Events.
     const waste = branch === "events"
-      ? state.waste.filter(w => notTest(w) && branchKey(w.branch) === "maadi" && _isEventDay((w.at||"").slice(0,10)))
+      ? []
       : state.waste.filter(w => notTest(w) && branchKey(w.branch) === branch && (w.at||"").slice(0,7) >= monthFrom && (w.at||"").slice(0,7) <= monthTo);
     const purch = branch === "events"
-      ? state.purchases.filter(p => notTest(p) && branchKey(p.branch) === "maadi" && _isEventDay(p.date))
+      ? []
       : state.purchases.filter(p => notTest(p) && branchKey(p.branch) === branch && inRange(p.date));
 
     // Empty-state: tell the user exactly what went wrong if their current filter has no data
@@ -20420,7 +20450,7 @@ routes.dashboard = function (u, params) {
     // For regular branches: filter by branch + month range.
     const orderItemsInRange = branch === "events"
       ? (state.order_items || []).filter(i => i.branch === "maadi" && _isEventDay(i.date || i.month + "-15"))
-      : (state.order_items || []).filter(i => i.branch === branch && i.month >= monthFrom && i.month <= monthTo);
+      : (state.order_items || []).filter(i => i.branch === branch && i.month >= monthFrom && i.month <= monthTo && !(branch === "maadi" && i.date && _isEventDay(i.date)));
     const qtyByItem = new Map();
     for (const i of orderItemsInRange) {
       const k = normName(i.name);
