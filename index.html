@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261209-227 -->
+<!-- CB_BUILD:20261209-235 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261209-227";
+  var BUILD = "20261209-235";
   (function() {
     function checkFresh() {
       try {
@@ -7262,7 +7262,6 @@ routes.event_consumption = function (u) {
   const form = el("div", { class: "card", style: { marginBottom: "14px" } });
   const hist = el("div", {});
 
-  wrap.appendChild(makeBranchPicker(reportBranches(), () => branch, b => { branch = b; drawForm(); }));
   wrap.appendChild(form);
   wrap.appendChild(hist);
   wrap.appendChild(btnBack());
@@ -24698,7 +24697,7 @@ routes.handbook = function (u) {
         { type: "para", text: "Typed the receipt price wrong? Tap the 💲 button on the purchase row, correct the amount and save. The total and the linked petty cash / bank entry update automatically, and the correction is recorded. Only the owner can do this." },
         { type: "para", text: "Stock goes to Counterpoint straight away: when you save a purchase, every inventory line is added to that item's stock in Counterpoint (reason RECEIVE) as well as in this app, so the two stay level. This works for Maadi and Ox, and only for items linked to their Counterpoint item. If the phone is offline or Counterpoint is unreachable the purchase is still saved and the lines are sent automatically the next time an owner, manager or accountant opens the app. If the owner deletes a purchase, its stock is taken back out of Counterpoint." },
         { type: "subheader", text: "Events Without the Till" },
-        { type: "para", text: "When you serve at an event and do not sell through the Counterpoint till, the stock used must still come off. The owner, accountant or head barista opens Event Stock Usage, picks the branch, types the event name and date, and adds each item used with its quantity (for example Coffee Type 2 · 1 kg, Full Cream Milk · 12 L, Turkish coffee · 500 g). Saving deducts the stock in the operations app and in Counterpoint (as a Damaged / write-off adjustment, Counterpoint's only write-off reason). The cost is shown on the entry and is not counted as waste. The owner can void an entry to put the stock back." },
+        { type: "para", text: "When you serve at an event and do not sell through the Counterpoint till, the stock used must still come off. The owner, accountant or head barista opens Event Stock Usage, types the event name and date, and adds each item used with its quantity (for example Coffee Type 2 · 1 kg, Full Cream Milk · 12 L, Turkish coffee · 500 g). Saving deducts the stock in the operations app and in Counterpoint (as a Damaged / write-off adjustment, Counterpoint's only write-off reason). The cost is shown on the entry and is not counted as waste. The owner can void an entry to put the stock back." },
         { type: "subheader", text: "Monthly Receipt Report" },
         { type: "para", text: "At the end of each calendar month, the system automatically sends an email to coffeebeats@haidiyacoub.com with the monthly purchase receipt summary — items with receipts and the total without receipts." },
       ],
@@ -26543,7 +26542,7 @@ routes.app_guide = function (u) {
       ar_title: "مخزون الفعاليات",
       en_steps: [
         "Use <strong>Event Stock Usage</strong> (owner / accountant / head barista) when you served at an event <strong>without selling through the Counterpoint till</strong>, so the stock used would otherwise never come off.",
-        "Pick the <strong>branch</strong> the stock came from, type the <strong>event name</strong> (events from your calendar are suggested) and the date.",
+        "Type the <strong>event name</strong> (events from your calendar are suggested) and the date.",
         "Add a row per item: search the item, enter the quantity and choose the unit — grams or kg for coffee, ml or L for milk (e.g. Coffee Type 2 · 1 kg, Full Cream Milk · 12 L, Turkish coffee · 500 g).",
         "Tap <strong>Save &amp; deduct stock</strong>. The quantities come off that branch's stock in this app <strong>and</strong> are sent to Counterpoint as a stock adjustment (reason Damaged / write-off — Counterpoint's only write-off code; it is the event usage). Items not linked to Counterpoint stay pending and retry.",
         "The entry shows the event cost, who logged it and when, and whether Counterpoint has it (✓). The cost is <strong>not</strong> counted as waste and does not change sales-based COGS.",
@@ -26551,7 +26550,7 @@ routes.app_guide = function (u) {
       ],
       ar_steps: [
         "استخدم <strong>مخزون الفعاليات</strong> (المالك / المحاسب / رئيس البريستا) عندما قدّمتم مشروبات في فعالية <strong>دون البيع عبر كاشير Counterpoint</strong>، وإلا لن يُخصم المخزون المستهلك أبداً.",
-        "اختر <strong>الفرع</strong> الذي خرج منه المخزون، واكتب <strong>اسم الفعالية</strong> (تظهر اقتراحات من التقويم) والتاريخ.",
+        "اكتب <strong>اسم الفعالية</strong> (تظهر اقتراحات من التقويم) والتاريخ.",
         "أضف صفاً لكل صنف: ابحث عن الصنف، أدخل الكمية واختر الوحدة — جرام أو كيلو للقهوة، مل أو لتر للحليب (مثل: قهوة تايب 2 · 1 كجم، حليب كامل الدسم · 12 لتر، قهوة تركي · 500 جم).",
         "اضغط <strong>احفظ واخصم من المخزون</strong>. تُخصم الكميات من مخزون الفرع في التطبيق <strong>و</strong>تُرسل إلى Counterpoint كتسوية مخزون (السبب: تالف / شطب — الكود الوحيد للشطب في Counterpoint، ويعني استهلاك الفعالية). الأصناف غير المرتبطة بـ Counterpoint تبقى معلّقة وتُعاد المحاولة.",
         "يعرض السجل تكلفة الفعالية ومن سجّلها ومتى وهل وصلت إلى Counterpoint (✓). التكلفة <strong>لا</strong> تُحتسب كهدر ولا تغيّر تكلفة البضاعة المباعة المبنية على المبيعات.",
