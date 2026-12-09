@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261209-820 -->
+<!-- CB_BUILD:20261209-216 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261209-820";
+  var BUILD = "20261209-216";
   (function() {
     function checkFresh() {
       try {
@@ -707,7 +707,7 @@ function startReviewsListener() {
       existingIds.add(doc.id);
       added++;
     });
-    if (added > 0) { saveState(); render(); }
+    if (added > 0) { saveState(); renderBg(); }
   }, err => console.warn("Reviews listener error:", err));
 }
 /* ========= Coffee Beats Operations — v1 =========
@@ -3362,7 +3362,17 @@ setInterval(() => {
 let _hiddenAt = 0, _resumePullRunning = false;
 // A refresh re-renders the screen, which would wipe a half-filled form — e.g. a barista
 // who leaves to take a photo with the camera mid shift-close. Skip the refresh then.
+let _formTouched = false;   // user typed/picked something on the current screen (cleared on navigation)
+document.addEventListener("input", e => { if (e.target && e.target.closest && e.target.closest("#app, #modal-root") && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) _formTouched = true; }, true);
+document.addEventListener("change", e => { if (e.target && e.target.closest && e.target.closest("#app, #modal-root") && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) _formTouched = true; }, true);
+// Background refreshes (sync listeners, catalog loads…) must never rebuild a screen the user is filling in.
+// Data is already merged into `state` by then; the screen just keeps the user's draft until they save/leave.
+function renderBg() {
+  if (_formInProgress()) { console.log("[sync] screen refresh skipped — form in progress"); return; }
+  render();
+}
 function _formInProgress() {
+  if (_formTouched) return true;
   const els = document.querySelectorAll("#app input, #app textarea, #app select, #modal-root input, #modal-root textarea, #modal-root select");
   for (const el of els) {
     if (el.type === "file") { if (el.files && el.files.length) return true; continue; }
@@ -3683,7 +3693,7 @@ function startSalesSyncListener() {
       console.log("[sync] remote sales index changed — auto-pulling fresh data");
       updateSyncBadge("syncing");
       pullFromFirestore().then(r => {
-        if (r.ok) { updateSyncBadge("synced"); render(); }
+        if (r.ok) { updateSyncBadge("synced"); renderBg(); }
       });
     }, err => console.warn("[sync] sales index listener error", err));
   } catch (e) { console.warn("[sync] could not start sales index listener", e); }
@@ -3722,7 +3732,7 @@ function startOverheadSyncListener() {
       if (hasPending()) { _pullPendingAfterFlush = true; return; } // don't drop it: pull once local edits are pushed
       console.log("[sync] remote overhead changed — auto-pulling fresh data");
       updateSyncBadge("syncing");
-      pullFromFirestore().then(r => { if (r.ok) { updateSyncBadge("synced"); render(); } });
+      pullFromFirestore().then(r => { if (r.ok) { updateSyncBadge("synced"); renderBg(); } });
     }, err => console.warn("[sync] overhead listener error", err));
   } catch (e) { console.warn("[sync] could not start overhead listener", e); }
 }
@@ -3747,7 +3757,7 @@ function startHrSyncListener() {
       if (hasPending()) { _pullPendingAfterFlush = true; return; } // don't drop it: pull once local edits are pushed
       console.log("[sync] remote hr changed — auto-pulling fresh data");
       updateSyncBadge("syncing");
-      pullFromFirestore().then(r => { if (r.ok) { updateSyncBadge("synced"); render(); } });
+      pullFromFirestore().then(r => { if (r.ok) { updateSyncBadge("synced"); renderBg(); } });
     }, err => console.warn("[sync] hr listener error", err));
   } catch (e) { console.warn("[sync] could not start hr listener", e); }
 }
@@ -3792,7 +3802,7 @@ async function _pulseCheck(sig, reason) {
     console.log(`[sync] ${reason} — another device changed data, pulling`);
     updateSyncBadge("syncing");
     const r = await pullFromFirestore();          // pull records the new pulse on success
-    if (r.ok) { updateSyncBadge("synced"); if (!_formInProgress()) render(); }
+    if (r.ok) { updateSyncBadge("synced"); renderBg(); }
     else if (r.deferred) { updateSyncBadge("syncing"); }   // local edits are being saved first; pull re-runs right after
     else { console.warn("[sync] pulse pull failed, will retry", r.err); updateSyncBadge("error", "Could not refresh from other devices — retrying…"); }
   } finally {
@@ -3847,7 +3857,7 @@ function _makeLiveListener(docId, label, sigFn) {
         if (hasPending()) { _pullPendingAfterFlush = true; return; } // don't drop it: pull once local edits are pushed
         console.log(`[sync] remote ${label} changed — auto-pulling`);
         updateSyncBadge("syncing");
-        pullFromFirestore().then(r => { if (r.ok) { updateSyncBadge("synced"); render(); } });
+        pullFromFirestore().then(r => { if (r.ok) { updateSyncBadge("synced"); renderBg(); } });
       }, err => console.warn(`[sync] ${label} listener error`, err));
     } catch (e) { console.warn(`[sync] could not start ${label} listener`, e); }
   };
@@ -3966,7 +3976,7 @@ async function autoPullOnStart() {
   if (result.ok) {
     markClean();
     console.log("Auto-pulled from Firestore on start");
-    render();
+    renderBg();
   } else {
     console.warn("Auto-pull failed:", result.err);
     updateSyncBadge(hasPending() ? "error" : "synced");
@@ -6014,6 +6024,7 @@ function go(name, params={}) {
     render();
     return;
   }
+  _formTouched = false;
   route = { name, params }; render();
 }
 
@@ -6117,6 +6128,7 @@ let _loginPeopleUnsub = null;
 
 // ----- root render -----
 function render() {
+  _formTouched = false;
   const root = $("#app");
   root.innerHTML = "";
   if (!state._auth) { stopIdleTimer(); stopNoStampCheck(); root.appendChild(loginView()); return; }
@@ -6129,7 +6141,7 @@ function render() {
   // Counterpoint is the source of truth for recipes / cost / price: pull it once per session
   if (["owner", "accountant", "head_barista"].includes(u.role) && !_cp.catalogStarted) {
     _cp.catalogStarted = true;
-    loadCpCatalog(true).then(changed => { if (changed) { saveState(); render(); } });
+    loadCpCatalog(true).then(changed => { if (changed) { saveState(); renderBg(); } });
   }
   // Retry any purchase that hasn't reached Counterpoint stock yet (once per session)
   if (["owner", "manager", "accountant"].includes(u.role) && !_cp.pushStarted) { _cp.pushStarted = true; setTimeout(() => { cpPushPurchases(); setTimeout(cpPushEvents, 8000); }, 5000); }
@@ -7364,6 +7376,7 @@ routes.event_consumption = function (u) {
     toast(T("Event usage saved — stock deducted","تم حفظ استهلاك الفعالية وخصمه من المخزون"));
     cpPushEvents();
     evName = ""; evNote = ""; lines = [{ itemId: "", q: "", unit: "", filter: "" }];
+    _formTouched = false;   // saved — background refreshes may resume
     drawForm(); drawHist();
   }
 
@@ -19661,7 +19674,7 @@ routes.dashboard = function (u, params) {
   (async () => {   // wait (up to ~60 s) for this session's first Firestore pull, then refresh
     for (let i = 0; i < 30 && !_pulledThisSession; i++) await new Promise(r => setTimeout(r, 2000));
     const changed = await cpAutoRefreshSales();
-    if (changed) { saveState(); if (route.name === "dashboard") render(); }
+    if (changed) { saveState(); if (route.name === "dashboard") renderBg(); }
   })();
 
   // Normalize each sales row's branch to canonical maadi/zawya for reliable filtering.
@@ -27620,7 +27633,7 @@ function cpClockReadyFrom(fromDate) {
   if (!_cpKpiLoad.busy && Date.now() - _cpKpiLoad.failedAt > 5 * 60000 && typeof db !== "undefined" && state._auth) {
     _cpKpiLoad.busy = true;
     loadCpTimeclock(fromDate, true)
-      .then(() => { _cpKpiLoad.busy = false; if (typeof render === "function") render(); })
+      .then(() => { _cpKpiLoad.busy = false; if (typeof renderBg === "function") renderBg(); })
       .catch(() => { _cpKpiLoad.busy = false; _cpKpiLoad.failedAt = Date.now(); });
   }
   return false;
@@ -27688,7 +27701,7 @@ async function autoApplyCpAttendance(force) {
         }
       }
     }
-    if (changed) { saveState(); if (typeof render === "function" && /penalt/i.test(location.hash)) render(); }
+    if (changed) { saveState(); if (typeof render === "function" && /penalt/i.test(location.hash)) renderBg(); }
     return changed;
   } catch (e) { console.warn("autoApplyCpAttendance", e); return 0; }
   finally { _cpAttRunning = false; }
