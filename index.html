@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261209-513 -->
+<!-- CB_BUILD:20261211-200 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261209-513";
+  var BUILD = "20261211-200";
   (function() {
     function checkFresh() {
       try {
@@ -1820,6 +1820,23 @@ function migrateState(s) {
       }
     }
     s._inv_items_seed_v1 = true;
+  }
+
+  // Haïdi, 2026-12-10: add Water Gallon (18.9 L) and Ice Bag (3 kg) to the inventory list, counted per unit (gallon / bag).
+  if (!s._inv_water_ice_v1 && Array.isArray(s.items)) {
+    const TS = "2026-12-10T12:00:00.000Z";
+    const have = new Set(s.items.map(it => String(it.name || "").toLowerCase().trim()));
+    let nextNum = s.items.reduce((max, it) => {
+      const m = (it.id || "").match(/^inv_(\d+)$/);
+      return m ? Math.max(max, parseInt(m[1], 10)) : max;
+    }, 0);
+    for (const nm of ["Water Gallon (18.9 L)", "Ice Bag (3 kg)"]) {
+      if (have.has(nm.toLowerCase())) continue;
+      nextNum++;
+      s.items.push({ id: "inv_" + String(nextNum).padStart(4, "0"), name: nm, unit: "unit", category: "beverages",
+        active: true, zawya_qty: 0, maadi_qty: 0, last_edited_at: TS });
+    }
+    s._inv_water_ice_v1 = true;
   }
 
   // One-time migration: pre-populate known suppliers per inventory item.
@@ -17581,16 +17598,16 @@ function isBranchClosed(branch, dateStr) {
   const b = String(branch || "").toLowerCase();
   if (branchOutsideLifecycle(b, dateStr)) return true;
   if ((state.branch_closures || []).some(c => c.date === dateStr && String(c.branch || "").toLowerCase() === b)) return true;
-  // A Coffee Beats Events day pulls the whole Maadi team off-site to run it, so Maadi
-  // itself is effectively closed that day — detected straight from the Coffee Beats
-  // Events calendar (state.special_dates, branch "events"), no manual closure needed.
-  if (b === "maadi" && isMaadiEventClosureDate(dateStr)) return true;
+  // Maadi stays OPEN on Coffee Beats Events days by default; closing it is the manager's
+  // choice via the "Branch closed" checkbox (a manual closure, handled above).
   return false;
 }
 // Maadi sales rows on a Coffee Beats Events day belong to Events, not to the Maadi branch.
 function isEventSaleDate(raw) { try { return isMaadiEventClosureDate(normalizeDate(raw).slice(0, 10)); } catch (e) { return false; } }
 function isMaadiEventClosureDate(dateStr) {
-  return (state.special_dates || []).some(e => e.branch === "events" && e.date === dateStr);
+  // Only when Maadi was manually closed that day (team off-site) do its sales count as Events.
+  return (state.special_dates || []).some(e => e.branch === "events" && e.date === dateStr)
+    && (state.branch_closures || []).some(c => c.date === dateStr && String(c.branch || "").toLowerCase() === "maadi");
 }
 function rosterDayLabel(day) { return T(ROSTER_DAY_LABELS[day], ROSTER_DAY_LABELS_AR[day]); }
 const ROSTER_SHIFTS = ["morning","night"];
@@ -18449,11 +18466,7 @@ routes.roster = function (u) {
           shiftsForBranch = branch === "ox" ? ["morning"] : ROSTER_SHIFTS;
         }
         const manualClosedRec = branch === "events" ? null : (state.branch_closures || []).find(c => c.date === dayDateStr && c.branch === branch);
-        // Maadi auto-closes on any Coffee Beats Events day — the team is off-site running it,
-        // so no stamp/waste/cleaning/penalty is expected at the branch. Detected live from the
-        // calendar (calEv) or from the persisted events special-date, no manual toggle needed.
-        const autoEventClosed = branch === "maadi" && !manualClosedRec &&
-          (!!(calEvents.find(e => e.date === dayDateStr)) || isMaadiEventClosureDate(dayDateStr));
+        const autoEventClosed = false; // Maadi no longer auto-closes on event days — use the "Branch closed" checkbox
         const closedRec = manualClosedRec || (autoEventClosed ? { auto: true } : null);
         const branchHdr = el("div", { class: "muted small", style: { textTransform:"uppercase", letterSpacing:"1px", marginTop: "8px", marginBottom: "4px", display: "flex", alignItems: "center", gap: "10px", flexWrap: "wrap" } }, [el("span", {}, branchLabel)]);
         // Owner-only: add this event's extra revenue to the total P&L. Kept out of Counterpoint
