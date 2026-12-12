@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261211-200 -->
+<!-- CB_BUILD:20261212-282 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261211-200";
+  var BUILD = "20261212-282";
   (function() {
     function checkFresh() {
       try {
@@ -5685,38 +5685,67 @@ const PAID_FROM_NOTES = {
   credit_card:    "💳 Credit card",
   owner_personal: "🙋 Owner account (owed back)",
 };
+const PAID_FROM_NOTES_AR = {
+  petty_cash:     "💵 نقدي (العهدة)",
+  maadi_cash:     "💵 نقدي (درج المعادي)",
+  owner_bank:     "🏦 تحويل بنكي",
+  credit_card:    "💳 بطاقة ائتمان",
+  owner_personal: "🙋 حساب المالك (يُسدَّد له)",
+};
 function paidFromNote(o) {
   if (!o || !o.paid) return "";
-  return PAID_FROM_NOTES[o.paid_from] || "— how paid not recorded";
+  if (PAID_FROM_NOTES[o.paid_from]) return T(PAID_FROM_NOTES[o.paid_from], PAID_FROM_NOTES_AR[o.paid_from]);
+  return T("⚠ how paid not recorded", "⚠ طريقة الدفع غير مسجّلة");
 }
+// "Paid from" options shared by EVERY overhead form, in both languages (Haïdi, 2026-12-12).
+// Overheads kept being saved with no payment source because the old forms started on
+// "— not tracked —": the bill landed in the P&L but never left petty cash or the Maadi
+// drawer, so the cash totals drifted. Now the first option is a "choose" placeholder
+// (value "") and the field is required, so a paid overhead always says where the money
+// came from. `bank` adds the company-bank option (owner forms / change dialog);
+// `untracked` turns the placeholder into an explicit "not tracked" choice (owner's
+// change dialog only — the field is then optional).
+function paidFromOptionsT(opts = {}) {
+  return [
+    opts.untracked
+      ? { label: T("— not tracked (P&L only) —", "— غير مُتتبَّع (الأرباح والخسائر فقط) —"), value: "" }
+      : { label: T("— Choose how it was paid —", "— اختر طريقة الدفع —"), value: "" },
+    { label: T("💵 Petty cash", "💵 العهدة النقدية"), value: "petty_cash" },
+    { label: T("💰 Maadi sales cash (drawer)", "💰 نقدية مبيعات المعادي (الدرج)"), value: "maadi_cash" },
+    ...(opts.bank ? [{ label: T("🏦 Company bank / owner transfer", "🏦 بنك الشركة / تحويل من المالك"), value: "owner_bank" }] : []),
+    { label: T("💳 Credit card", "💳 بطاقة ائتمان"), value: "credit_card" },
+    { label: T("🙋 Paid personally — reimburse later", "🙋 دُفع شخصياً — يُسدَّد لاحقاً"), value: "owner_personal" },
+  ];
+}
+const PAID_FROM_REQUIRED_MSG = () => T("Choose how it was paid (Paid from)", "اختر طريقة الدفع (مدفوع من)");
 // <select> for the maintenance forms; same values/ledger behaviour as the other overhead forms.
 function paidFromSelectEl() {
   const sel = document.createElement("select");
-  for (const [v, l] of [
-    ["", "— not tracked —"], ["petty_cash", "💵 Cash (petty cash)"], ["maadi_cash", "💵 Cash (Maadi drawer)"],
-    ["owner_bank", "🏦 Bank transfer"], ["credit_card", "💳 Credit card"], ["owner_personal", "🙋 Owner account (reimburse me later)"],
-  ]) { const op = document.createElement("option"); op.value = v; op.textContent = l; sel.appendChild(op); }
+  for (const o of paidFromOptionsT({ bank: true })) {
+    const op = document.createElement("option"); op.value = o.value; op.textContent = o.label; sel.appendChild(op);
+  }
   return sel;
 }
 // Mirror a paid overhead into petty cash / bank / owner account, keyed by ref = entry.id.
 function mirrorOverheadPayment(entry, s) {
   const paidFrom = entry.paid_from, a = Number(entry.amount) || 0;
   if (!paidFrom || a <= 0) return;
+  const payDate = entry.paid_on || entry.date; // the day the money actually left
   const desc = overheadCatLabel(entry.category) + (entry.label ? " — " + entry.label : "");
   if (paidFrom === "petty_cash") {
     state.petty_cash.push({
-      id: uuid(), branch: entry.branch, date: entry.date, type: "expense", amount: -a,
+      id: uuid(), branch: entry.branch, date: payDate, type: "expense", amount: -a,
       balance_after: pettyCashBalance(entry.branch) - a, ref: entry.id,
       by: s.by, by_name: s.by_name, at: s.at, note: `Overhead — ${desc}`,
       ...(isTestMode() ? { is_test: true } : {}),
     });
   } else if (paidFrom === "owner_personal") {
-    recordPersonalPayment({ amount: a, date: entry.date, source: "overhead", ref: entry.id, branch: entry.branch, label: desc }, s);
+    recordPersonalPayment({ amount: a, date: payDate, source: "overhead", ref: entry.id, branch: entry.branch, label: desc }, s);
   } else if (paidFrom === "maadi_cash") {
     // nothing to write — maadiCashLedger() reads the overhead itself
   } else {
     state.bank_ledger.push({
-      id: uuid(), date: entry.date, amount: -a, supplier: desc, ref: entry.id,
+      id: uuid(), date: payDate, amount: -a, supplier: desc, ref: entry.id,
       type: paidFrom === "credit_card" ? "overhead_credit_card" : "overhead_payment",
       by: s.by, by_name: s.by_name, at: s.at, note: `Overhead (${entry.branch})`,
       ...(isTestMode() ? { is_test: true } : {}),
@@ -5743,17 +5772,18 @@ function changePurchasePaidBy(p, newPaid, force) {
   if (!force) { p.paid_by_edited_at = s.at; p.paid_by_edited_by = s.by_name; }
   p.paid_by = newPaid;
   const test = isTestMode() ? { is_test: true } : {};
+  const payDate = p.paid_on || p.date; // the day the money actually left (paid later = later date)
   if (newPaid === "petty_cash") {
-    state.petty_cash.push({ id: uuid(), branch: p.branch, date: p.date, type: "purchase", amount: -total,
+    state.petty_cash.push({ id: uuid(), branch: p.branch, date: payDate, type: "purchase", amount: -total,
       balance_after: pettyCashBalance(p.branch) - total, ref: p.id, by: s.by, by_name: s.by_name, at: s.at,
       note: `Purchase from ${supplier}${suffix}`, ...test });
   } else if (newPaid === "owner_bank" || newPaid === "credit_card") {
-    state.bank_ledger.push({ id: uuid(), date: p.date, amount: -total, supplier, ref: p.id,
+    state.bank_ledger.push({ id: uuid(), date: payDate, amount: -total, supplier, ref: p.id,
       type: newPaid === "credit_card" ? "purchase_credit_card" : "purchase_payment",
       by: s.by, by_name: s.by_name, at: s.at,
       note: `${newPaid === "credit_card" ? "Credit card payment" : "Bank transfer"} to ${supplier}${suffix}`, ...test });
   } else if (newPaid === "owner_personal") {
-    recordPersonalPayment({ amount: total, date: p.date, source: "purchase", ref: p.id, branch: p.branch, label: `Purchase — ${supplier}${suffix}` }, s);
+    recordPersonalPayment({ amount: total, date: payDate, source: "purchase", ref: p.id, branch: p.branch, label: `Purchase — ${supplier}${suffix}` }, s);
   }
   return true;
 }
@@ -5820,21 +5850,33 @@ const PURCHASE_PAID_BY_OPTS = () => [
   { label: T("Unpaid / credit","غير مدفوع / آجل"), value: "unpaid" },
 ];
 // ✎ button for an overhead row: pick a new "paid from" and re-post the ledger rows.
+// Owner: any source, incl. "not tracked". Head barista (2026-12-12): may switch an entry to
+// any real source later — e.g. a bill first put on the credit card, then settled in cash.
+// "Paid on" lets the cash leave petty cash / the drawer on the day it was actually paid.
 function overheadPaidFromEditBtn(o, redraw) {
-  return el("button", { class:"btn ghost", title:"Change paid from", style:{ fontSize:"11px", padding:"2px 6px", minHeight:"22px" }, onClick:() => {
+  return el("button", { class:"btn ghost", title:T("Change paid from","تغيير طريقة الدفع"), style:{ fontSize:"11px", padding:"2px 6px", minHeight:"22px" }, onClick:() => {
+    const isOwner = (currentUser() || {}).role === "owner";
     openPrompt({
-      title: "Change paid from",
-      fields: [{ key: "paid_from", label: "Paid from", type: "select", value: o.paid_from || "", options: [
-        { label: "— not tracked (P&L only) —", value: "" },
-        { label: "💵 Petty cash", value: "petty_cash" },
-        MAADI_CASH_PAID_FROM_OPT,
-        { label: "🏦 Company bank / owner transfer", value: "owner_bank" },
-        { label: "💳 Credit card", value: "credit_card" },
-        PERSONAL_PAID_FROM_OPT,
-      ] }],
+      title: T("Change paid from","تغيير طريقة الدفع"),
+      fields: [
+        { key: "paid_from", label: T("Paid from","مدفوع من"), type: "select", value: o.paid_from || "",
+          options: paidFromOptionsT({ bank: true, untracked: isOwner }),
+          required: !isOwner, requiredMsg: PAID_FROM_REQUIRED_MSG() },
+        { key: "paid_on", label: T("Paid on (date)","تاريخ الدفع"), type: "date", value: o.paid_on || o.date || new Date().toISOString().slice(0,10) },
+      ],
       onSubmit: (vals) => {
-        if (!changeOverheadPaidFrom(o, vals.paid_from)) return;
-        saveState(); toast("Paid-from updated"); redraw && redraw();
+        const newFrom = vals.paid_from || "";
+        const newOn = vals.paid_on || o.paid_on || o.date;
+        if (newFrom === (o.paid_from || "") && newOn === (o.paid_on || o.date)) return;
+        if (_paymentRowsReimbursed(o.id)) { toast(T("Already reimbursed — can't change how it was paid","تم السداد بالفعل — لا يمكن تغيير طريقة الدفع"), "error"); return; }
+        const s = stamp();
+        o.paid_on = newOn;
+        o.paid_from_edited_at = s.at; o.paid_from_edited_by = s.by_name;
+        // Re-post the ledger rows even when only the date changed.
+        _dropPaymentLedgerRows(o.id);
+        o.paid_from = newFrom;
+        if (o.paid_from) mirrorOverheadPayment(o, s);
+        saveState(); toast(T("Paid-from updated","تم تحديث طريقة الدفع")); redraw && redraw();
       },
     });
   } }, "✎");
@@ -5860,7 +5902,7 @@ function maadiCashMovements() {
   }
   for (const p of state.purchases || []) {
     if (!notTest(p) || p.paid_by !== "maadi_cash") continue;
-    push({ id: "pu_" + p.id, date: p.date, at: p.at, amount: -(Number(p.total) || 0), kind: "purchase",
+    push({ id: "pu_" + p.id, date: p.paid_on || p.date, at: p.at, amount: -(Number(p.total) || 0), kind: "purchase",
       label: T(`Purchase — ${p.supplier || "—"}${p.branch !== "maadi" ? ` (${p.branch})` : ""}`, `مشترى — ${p.supplier || "—"}${p.branch !== "maadi" ? ` (${p.branch})` : ""}`),
       by_name: p.by_name });
   }
@@ -10590,6 +10632,35 @@ routes.purchase_list = function (u) {
         }
       }, "🗑"));
       rowChildren.push(actions);
+    } else if (u.role === "head_barista") {
+      // Head barista (Haïdi, 2026-12-12): change how a purchase was paid after the fact —
+      // e.g. bought on credit / card, settled later from petty cash or the Maadi drawer.
+      // Only the payment source and payment date; everything else stays owner-only.
+      rowChildren.push(el("button", {
+        class: "btn ghost", style: { marginLeft: "6px" }, title: T("Change how it was paid","تغيير طريقة الدفع"),
+        onClick: (e) => {
+          e.stopPropagation();
+          const wasUnpaid = p.paid_by === "unpaid";
+          openPrompt({
+            title: T(`How was it paid? — ${p.supplier}`, `طريقة الدفع — ${p.supplier}`),
+            fields: [
+              { key: "paid_by", label: T("Paid by","طريقة الدفع"), type: "select", value: p.paid_by || "", options: PURCHASE_PAID_BY_OPTS(),
+                required: true, requiredMsg: PAID_FROM_REQUIRED_MSG() },
+              { key: "paid_on", label: T("Paid on (date)","تاريخ الدفع"), type: "date",
+                value: wasUnpaid ? new Date().toISOString().slice(0,10) : (p.paid_on || p.date) },
+            ],
+            onSubmit: (vals) => {
+              const prevOn = p.paid_on, newOn = vals.paid_on || p.paid_on || p.date;
+              const dateOnly = vals.paid_by === p.paid_by;
+              if (dateOnly && newOn === (p.paid_on || p.date)) return;
+              p.paid_on = newOn;
+              if (!changePurchasePaidBy(p, vals.paid_by, dateOnly)) { p.paid_on = prevOn; return; }
+              if (dateOnly) { const s = stamp(); p.paid_by_edited_at = s.at; p.paid_by_edited_by = s.by_name; }
+              saveState(); toast(T("Payment updated","تم تحديث طريقة الدفع")); render();
+            }
+          });
+        }
+      }, "💳✎"));
     }
     list.appendChild(el("div", { class: "row" }, rowChildren));
   }
@@ -13575,7 +13646,7 @@ function renderMaintenanceCard(month, redraw, branches) {
     body.appendChild(el("label", {}, "Amount (EGP)"));
     const amountInp = el("input", { type:"number", min:"0", step:"1", value:"" });
     body.appendChild(amountInp);
-    body.appendChild(el("label", {}, "Paid from"));
+    body.appendChild(el("label", {}, T("Paid from","مدفوع من")));
     const paidFromInp = paidFromSelectEl();
     body.appendChild(paidFromInp);
     body.appendChild(el("label", {}, "Date"));
@@ -13591,6 +13662,7 @@ function renderMaintenanceCard(month, redraw, branches) {
       if (!issue) return toast("Describe what broke / was fixed", "error");
       const amt = Number(amountInp.value) || 0;
       if (amt <= 0) return toast("Enter a positive amount", "error");
+      if (!paidFromInp.value) { paidFromInp.style.border = "2px solid var(--bad)"; return toast(PAID_FROM_REQUIRED_MSG(), "error"); }
       const equipment = checks.filter(c => c.checked).map(c => c.dataset.equip);
       const s = stamp();
       const engN = (engName.value || "").trim();
@@ -13657,7 +13729,7 @@ function renderMaintenanceCard(month, redraw, branches) {
     body.appendChild(el("label", {}, "Amount (EGP)"));
     const amountInp = el("input", { type:"number", min:"0", step:"1", value:"" });
     body.appendChild(amountInp);
-    body.appendChild(el("label", {}, "Paid from"));
+    body.appendChild(el("label", {}, T("Paid from","مدفوع من")));
     const paidFromInp = paidFromSelectEl();
     body.appendChild(paidFromInp);
     body.appendChild(el("label", {}, "Date"));
@@ -13671,6 +13743,7 @@ function renderMaintenanceCard(month, redraw, branches) {
     actions.appendChild(el("button", { class:"btn", onClick:() => {
       const amt = Number(amountInp.value) || 0;
       if (amt <= 0) return toast("Enter a positive amount", "error");
+      if (!paidFromInp.value) { paidFromInp.style.border = "2px solid var(--bad)"; return toast(PAID_FROM_REQUIRED_MSG(), "error"); }
       const equipment = checks.filter(c => c.checked).map(c => c.dataset.equip);
       if (plan.equipment && plan.equipment.length && equipment.length === 0) {
         return toast("Select at least one piece of equipment", "error");
@@ -15070,14 +15143,8 @@ routes.overheads = function (u) {
       fields: [
         { key: "amount",  label: "Amount paid (EGP)", type: "number", value: defaultAmount },
         { key: "paid_on", label: "Paid on (date)", type: "date", value: new Date().toISOString().slice(0,10) },
-        { key: "paid_from", label: "Paid from", type: "select", value: "", options: [
-          { label: "— not tracked (P&L only) —", value: "" },
-          { label: "💵 Petty cash", value: "petty_cash" },
-          MAADI_CASH_PAID_FROM_OPT,
-          { label: "🏦 Company bank / owner transfer", value: "owner_bank" },
-          { label: "💳 Credit card", value: "credit_card" },
-          PERSONAL_PAID_FROM_OPT,
-        ] },
+        { key: "paid_from", label: T("Paid from","مدفوع من"), type: "select", value: "",
+          options: paidFromOptionsT({ bank: true }), required: true, requiredMsg: PAID_FROM_REQUIRED_MSG() },
         { key: "note",    label: "Note", type: "text", value: existing?.note || preset?.note || "" },
       ],
       onSubmit: (vals) => {
@@ -15165,14 +15232,7 @@ routes.overheads = function (u) {
       { label: "🔀 Both branches — enter one amount, auto-split", value: "both" },
       { label: "🎪 Events (separate from branches)", value: "events" },
     ];
-    const paidFromOptions = [
-      { label: "— not tracked (P&L only) —", value: "" },
-      { label: "💵 Petty cash", value: "petty_cash" },
-      MAADI_CASH_PAID_FROM_OPT,
-      { label: "🏦 Company bank / owner transfer", value: "owner_bank" },
-      { label: "💳 Credit card", value: "credit_card" },
-      PERSONAL_PAID_FROM_OPT,
-    ];
+    const paidFromOptions = paidFromOptionsT({ bank: true });
     openPrompt({
       title: "Log variable overhead",
       fields: [
@@ -15181,7 +15241,7 @@ routes.overheads = function (u) {
         { key: "label",    label: "Describe (required for Miscellaneous)", type: "text", value: "" },
         { key: "amount",   label: "Amount (EGP) — total; if 'Both', it's split across the two branches", type: "number", value: 0 },
         { key: "split_zawya_pct", label: "'Both' only — OX's share % (Maadi gets the rest)", type: "number", value: 50 },
-        { key: "paid_from", label: "Paid from — draws the matching petty cash / bank record automatically", type: "select", options: paidFromOptions, value: "" },
+        { key: "paid_from", label: T("Paid from — draws the matching petty cash / bank record automatically","مدفوع من — يسجّل حركة العهدة / البنك تلقائياً"), type: "select", options: paidFromOptions, value: "", required: true, requiredMsg: PAID_FROM_REQUIRED_MSG() },
         { key: "date",     label: "Date", type: "date", value: new Date().toISOString().slice(0,10) },
         { key: "note",     label: "Note", type: "text", value: "" },
       ],
@@ -15332,8 +15392,14 @@ routes.overhead_log_new = function (u) {
           el("div", {}, `${overheadCatLabel(o.category)}${o.label ? " — " + o.label : ""}`),
           el("div", { class: "muted small" },
             `${brLabel} · ${o.date || (o.at || "").slice(0,10)} · ${T("by","بواسطة")} ${o.by_name || o.by || "—"}${o.note ? " · " + o.note : ""}`),
+          // How it was paid — shown so a missing / wrong source is visible to whoever logged it.
+          el("div", { class: "muted small", style: { fontSize: "11px", color: o.paid && !o.paid_from ? "var(--bad)" : "" } }, paidFromNote(o)),
         ]),
-        el("div", { class: "v" }, money(o.amount)),
+        el("div", { class: "v", style: { display: "flex", alignItems: "center", gap: "6px" } }, [
+          el("span", {}, money(o.amount)),
+          // Head barista + owner can change the payment source later (e.g. credit card → petty cash).
+          ...((u.role === "owner" || u.role === "head_barista") ? [overheadPaidFromEditBtn(o, () => render())] : []),
+        ]),
       ]));
     }
   }
@@ -15364,13 +15430,7 @@ routes.overhead_log_new = function (u) {
         ? [{ label: "🔀 Both branches — enter one amount, auto-split", value: "both" }] : []),
       { label: "🎪 Events (separate from branches)", value: "events" },
     ];
-    const paidFromOptions = [
-      { label: "— not tracked (P&L only) —", value: "" },
-      { label: "💵 Petty cash", value: "petty_cash" },
-      { label: T("💰 Maadi sales cash (drawer)","💰 نقدية مبيعات المعادي (الدرج)"), value: "maadi_cash" },
-      { label: "💳 Credit card", value: "credit_card" },
-      { label: "🙋 Paid personally — reimburse me later", value: "owner_personal" },
-    ];
+    const paidFromOptions = paidFromOptionsT();
     openPrompt({
       title: T("Log an overhead","تسجيل مصروف ثابت"),
       fields: [
@@ -15379,7 +15439,7 @@ routes.overhead_log_new = function (u) {
         { key: "label",    label: T("Describe (required for Miscellaneous)","الوصف (مطلوب للنثريات)"), type: "text", value: "" },
         { key: "amount",   label: T("Amount (EGP) — total; if 'Both', it's split across the two branches","المبلغ (ج.م) — الإجمالي؛ لو 'الاثنين' يتقسم على الفرعين"), type: "number", value: 0 },
         { key: "split_zawya_pct", label: T("'Both' only — OX's share % (Maadi gets the rest)","'الاثنين' فقط — نسبة OX % (الباقي للمعادي)"), type: "number", value: 50 },
-        { key: "paid_from", label: T("Paid from — draws the matching petty cash record automatically","مدفوع من — يسجّل حركة العهدة تلقائياً"), type: "select", options: paidFromOptions, value: "" },
+        { key: "paid_from", label: T("Paid from — draws the matching petty cash record automatically","مدفوع من — يسجّل حركة العهدة تلقائياً"), type: "select", options: paidFromOptions, value: "", required: true, requiredMsg: PAID_FROM_REQUIRED_MSG() },
         { key: "date",     label: T("Date","التاريخ"), type: "date", value: new Date().toISOString().slice(0, 10) },
         { key: "note",     label: T("Note","ملاحظة"), type: "text", value: "" },
       ],
@@ -26109,7 +26169,18 @@ function openPrompt({ title, fields, onSubmit, extraButtons }) {
     }
   }
   const actions = el("div", { class: "sticky-actions" });
-  actions.appendChild(el("button", { class: "btn", onClick: async () => { $("#modal-root").innerHTML = ""; await onSubmit(vals); } }, "Save"));
+  actions.appendChild(el("button", { class: "btn", onClick: async () => {
+    // `required: true` fields are checked BEFORE the sheet closes, so a missing answer
+    // keeps everything the person typed instead of wiping the form.
+    const missing = fields.find(f => f.required && (vals[f.key] == null || String(vals[f.key]) === ""));
+    if (missing) {
+      const fe = fieldEls[missing.key];
+      if (fe) { fe.style.border = "2px solid var(--bad)"; try { fe.focus(); fe.scrollIntoView({ block: "center" }); } catch (_) {} }
+      toast(missing.requiredMsg || T(`Please fill in: ${missing.label}`, `من فضلك املأ: ${missing.label}`), "error");
+      return;
+    }
+    $("#modal-root").innerHTML = ""; await onSubmit(vals);
+  } }, "Save"));
   if (Array.isArray(extraButtons)) {
     for (const b of extraButtons) {
       actions.appendChild(el("button", { class: "btn ghost", style: { marginTop: "8px" }, onClick: () => { $("#modal-root").innerHTML = ""; b.onClick(); } }, b.label));
