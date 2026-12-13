@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261211-200 -->
+<!-- CB_BUILD:20261213-653 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261211-200";
+  var BUILD = "20261213-653";
   (function() {
     function checkFresh() {
       try {
@@ -20332,6 +20332,14 @@ routes.dashboard = function (u, params) {
     // Recompute salesMonths in case new data was added
     const currentMonths = [...monthSet].sort();
 
+    const _evCfg = (state.events_config && state.events_config[0]) || {};
+    // Collect all event dates from special_dates (branch="events") within the selected range
+    const _evDays = new Set(
+      (state.special_dates || [])
+        .filter(e => e.branch === "events" && e.date >= monthFrom + "-01" && e.date <= monthTo + "-31")
+        .map(e => e.date)
+    );
+
     // diagnostic
     diag.innerHTML = "";
     diag.appendChild(el("div", { class: "muted small", style: { textTransform: "uppercase", letterSpacing: "1px" } }, "Sales data in the app"));
@@ -20360,7 +20368,34 @@ routes.dashboard = function (u, params) {
             `مصروفات ${money(ovT)} (${evOv.length}) · مخزون مستهلك ${money(Math.round(puT))} (${evPu.length}) · الإجمالي ${money(ovT + puT)}`)),
         ]));
       }
-      if (evDayCount) {
+      // Owner-only: the revenue typed per day on the Weekly Schedule's events row, day by day.
+      const _evRev = u.role === "owner"
+        ? (state.event_extra_revenue || []).filter(r => String(r.date || "").slice(0, 7) >= monthFrom && String(r.date || "").slice(0, 7) <= monthTo)
+        : [];
+      if (u.role === "owner") {
+        const days = [...new Set([..._evDays, ..._evRev.map(r => r.date)])].sort();
+        if (days.length) {
+          const total = _evRev.reduce((a, r) => a + (Number(r.amount) || 0), 0);
+          const rows = days.map(d => {
+            const rev = _evRev.filter(r => r.date === d);
+            const title = _evEntries.filter(e => e.date === d).map(e => e.title).filter(Boolean).join(", ") || rev.map(r => r.title).filter(Boolean).join(", ");
+            return el("tr", {}, [
+              el("td", {}, d),
+              el("td", {}, title || "—"),
+              el("td", { class: "num" }, rev.length ? money(rev.reduce((a, r) => a + (Number(r.amount) || 0), 0)) : "—"),
+              el("td", { class: "muted small" }, rev.map(r => r.by_name).filter(Boolean).join(", ")),
+            ]);
+          });
+          diag.appendChild(el("div", { class: "card", style: { marginTop: "8px" } }, [
+            el("div", { style: { fontWeight: "700" } }, T("💰 Event revenue by day (owner only)", "💰 إيراد الفعاليات يوم بيوم (المالك فقط)")),
+            el("div", { class: "muted small" }, T("Added by hand on the Weekly Schedule. Not in Counterpoint, not part of Total revenue.", "مضاف يدوياً من الجدول الأسبوعي. غير موجود في Counterpoint وليس ضمن إجمالي الإيراد.")),
+            el("table", {}, [
+              el("thead", {}, el("tr", {}, [el("th", {}, T("Date","التاريخ")), el("th", {}, T("Event","الفعالية")), el("th", { class: "num" }, T("Revenue","الإيراد")), el("th", {}, T("By","بواسطة"))])),
+              el("tbody", {}, [...rows, el("tr", {}, [el("td", { style: { fontWeight: "700" } }, T("Total","الإجمالي")), el("td", {}, ""), el("td", { class: "num", style: { fontWeight: "700" } }, money(total)), el("td", {}, "")])]),
+            ]),
+          ]));
+        }
+      } else if (evDayCount) {
         const pills = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" } });
         _evEntries.forEach(e => pills.appendChild(el("span", { class: "chip" }, `${e.date}${e.title ? " · " + e.title : ""}`)));
         diag.appendChild(pills);
@@ -20407,13 +20442,6 @@ routes.dashboard = function (u, params) {
     const inRange = (d) => { const nd = normalizeDate(d).slice(0,7); return nd >= monthFrom && nd <= monthTo; };
 
     // Events branch: use Maadi sales filtered to special_dates where branch="events"
-    const _evCfg = (state.events_config && state.events_config[0]) || {};
-    // Collect all event dates from special_dates (branch="events") within the selected range
-    const _evDays = new Set(
-      (state.special_dates || [])
-        .filter(e => e.branch === "events" && e.date >= monthFrom + "-01" && e.date <= monthTo + "-31")
-        .map(e => e.date)
-    );
     const _isEventDay = (d) => _evDays.has(normalizeDate(d).slice(0,10));
 
     // Filter by branch + date, and strip third-party concession items from all calculations
@@ -26848,7 +26876,7 @@ routes.app_guide = function (u) {
         "<strong>Profitability</strong> shows gross margin % (from menu cost data), and a <strong>P&L close</strong> section reconciles theoretical inventory usage (opening stock + purchases − closing stock) against what was actually sold, to sanity-check that COGS makes sense.",
         "Overheads + salaries for the period are pulled in automatically to show the full picture down to net profit.",
         "<strong>Top items by net revenue</strong> ranks menu items by how much money they brought in over the period.",
-        "The <strong>Events tab</strong> only shows days with an actual Coffee Beats Events entry (synced from the shared events calendar), and pulls Maadi's sales for just those specific days.",
+        "The <strong>Events tab</strong> only shows days with an actual Coffee Beats Events entry (synced from the shared events calendar), and pulls Maadi's sales for just those specific days. The owner also sees <strong>Event revenue by day</strong> — the amounts added by hand on the Weekly Schedule, with a total.",
       ],
       ar_steps: [
         "شاشة للمالك والمحاسب ورئيس البريستا بها ثلاثة تبويبات: <strong>المعادي</strong>، <strong>OX</strong>، و<strong>Coffee Beats Events</strong>.",
@@ -26857,7 +26885,7 @@ routes.app_guide = function (u) {
         "<strong>الربحية</strong> تعرض نسبة الهامش الإجمالي (من بيانات تكلفة المنيو)، وقسم <strong>إغلاق الأرباح والخسائر</strong> يقارن الاستهلاك النظري للمخزون (المخزون الافتتاحي + المشتريات − المخزون الختامي) بما بيع فعلياً، للتأكد من منطقية تكلفة البضاعة المباعة.",
         "المصاريف الثابتة والرواتب لتلك الفترة تُدرج تلقائياً لإظهار الصورة الكاملة حتى صافي الربح.",
         "<strong>أفضل الأصناف حسب صافي الإيراد</strong> يرتب أصناف المنيو حسب المبلغ الذي حققته خلال الفترة.",
-        "<strong>تبويب الفعاليات</strong> يعرض فقط الأيام التي بها فعالية Coffee Beats Events فعلية (مُزامنة من تقويم الفعاليات المشترك)، ويسحب مبيعات المعادي لتلك الأيام تحديداً.",
+        "<strong>تبويب الفعاليات</strong> يعرض فقط الأيام التي بها فعالية Coffee Beats Events فعلية (مُزامنة من تقويم الفعاليات المشترك)، ويسحب مبيعات المعادي لتلك الأيام تحديداً. ويرى المالك أيضاً <strong>إيراد الفعاليات يوم بيوم</strong> — المبالغ المضافة يدوياً من الجدول الأسبوعي مع الإجمالي.",
       ],
     },
     {
