@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261213-721 -->
+<!-- CB_BUILD:20261213-742 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261213-721";
+  var BUILD = "20261213-742";
   (function() {
     function checkFresh() {
       try {
@@ -4443,7 +4443,7 @@ async function buildVarianceByItem({ branch, fromDay, toDay, theoRows, unitCost,
   for (const it of state.items) {
     const t0 = theoRows[it.id]; if (!t0) continue;
     const t = branch !== "events" ? { ...t0, p: winPurch[it.id] || 0 } : t0;
-    const byCounts = t.o + t.p - t.c, bySales = used[it.id] || 0;
+    const byCounts = t.o + t.p - t.c - (t.ev || 0), bySales = used[it.id] || 0;
     if (!byCounts && !bySales) continue;
     const cost = unitCost(it.id);
     const diff = byCounts - bySales;
@@ -5850,8 +5850,7 @@ const PURCHASE_PAID_BY_OPTS = () => [
   { label: T("Unpaid / credit","غير مدفوع / آجل"), value: "unpaid" },
 ];
 // ─── "Which event is this expense for?" (overheads) ───────────────────
-// A tag only: event_date + event_name on the overhead row. It never moves the cost between
-// branches — the Branch field still decides which P&L carries it.
+// event_date + event_name on the overhead row. A tagged cost counts under Events (isEventsOverhead).
 let _ovEventCal = [], _ovEventCalLoad = null;
 // Resolves once the events calendar has been read (or failed) — the pickers wait for it.
 function loadOverheadEventCal() {
@@ -5940,6 +5939,16 @@ function overheadEventHistoryCard(visible, redraw) {
   return box;
 }
 
+// Events day pay: default = external's daily rate, or staff salary/30 + 7%. The roster entry can carry its own `pay`.
+function eventsDefaultPay(user, dateStr) {
+  if (!user) return 0;
+  if (user._external || String(user.id).startsWith("ext_")) {
+    const x = (state.external_baristas || []).find(b => "ext_" + b.id === user.id);
+    return Math.round((x ? x.daily_rate : user._daily_rate) || 0);
+  }
+  const salary = getSalaryForMonth(user.id, dateStr.slice(0, 7));
+  return Math.round((salary / 30) + (salary * 0.07));
+}
 // ✎ button for an overhead row: pick a new "paid from" and re-post the ledger rows.
 // Owner: any source, incl. "not tracked". Head barista (2026-12-12): may switch an entry to
 // any real source later — e.g. a bill first put on the credit card, then settled in cash.
@@ -14056,10 +14065,21 @@ function salaryStaffForMonth(month) {
     return !!x.active || !!(state.salary_config || {})[x.id];
   });
 }
+// Events is its own book (Haïdi, 2026-12-13): branch P&Ls never carry an event's overheads or day wages.
+// Purchases and stock stay with the branch (one shared inventory); only the stock an event consumed moves.
+function isEventsOverhead(o) { return !!o && (o.branch === "events" || !!o.event_name); }
+// A ticked payout already contains that month's events bonus (the event day wage) — take it out for branches.
+function salaryCostExEvents(uid, month) {
+  const cost = salaryCostForMonth(uid, month);
+  if (salaryPaidTickAmount(uid, month) == null) return cost;
+  const bonus = (state.overtime_logs || []).filter(x => x.kind === "events_bonus" && x.approved !== false && x.user_id === uid && (x.month || (x.date || "").slice(0, 7)) === month)
+    .reduce((s, x) => s + (Number(x.amount) || 0), 0);
+  return Math.max(0, cost - bonus);
+}
 function branchSalaryForMonth(branch, month, staffList) {
   const staff = staffList || salaryStaffForMonth(month);
   return Math.round(staff.reduce((s, p) =>
-    s + salaryCostForMonth(p.id, month) * staffSalaryShareForBranch(p.id, branch), 0));
+    s + salaryCostExEvents(p.id, month) * staffSalaryShareForBranch(p.id, branch), 0));
 }
 // Actual cost of a person's salary for a month: once the owner ticks them paid on
 // Salaries → Total due, the full salary paid (net payout + loans + penalties recovered) replaces
@@ -18439,16 +18459,6 @@ routes.roster = function (u) {
     saveState();
   }
 
-  // Events day pay: default = external's daily rate, or staff salary/30 + 7%. The roster entry can carry its own `pay`.
-  function eventsDefaultPay(user, dateStr) {
-    if (!user) return 0;
-    if (user._external || String(user.id).startsWith("ext_")) {
-      const x = (state.external_baristas || []).find(b => "ext_" + b.id === user.id);
-      return Math.round((x ? x.daily_rate : user._daily_rate) || 0);
-    }
-    const salary = getSalaryForMonth(user.id, dateStr.slice(0, 7));
-    return Math.round((salary / 30) + (salary * 0.07));
-  }
   // Re-writes the events_bonus overtime row for this date+shift from the roster entry (pay override or default).
   function syncEventsBonus(dateStr, shift, branchLabel) {
     state.overtime_logs = (state.overtime_logs || []).filter(x => !(x.kind === "events_bonus" && x.date === dateStr && x.shift === shift));
@@ -19970,7 +19980,7 @@ routes.dashboard = function (u, params) {
     }
     const cogsPct = salesAtItemPrice ? (cogsAtItemPrice / salesAtItemPrice) * 100 : null;
 
-    const ohRows = state.overheads.filter(o => (o.branch ? branchKey(o.branch) === bKey : true) && (o.month || "") === month && (o.paid !== false));
+    const ohRows = state.overheads.filter(o => (o.branch ? branchKey(o.branch) === bKey : true) && !isEventsOverhead(o) && (o.month || "") === month && (o.paid !== false));
     const overheadsTotal = ohRows.reduce((s,o) => s + (Number(o.amount)||0), 0);
     // Each barista's salary is charged to the branch they work at (rotating staff split 50/50)
     // — see branchSalaryForMonth / getStaffSalaryBranch. Set in Monthly Overheads → Staff salaries.
@@ -19987,14 +19997,56 @@ routes.dashboard = function (u, params) {
     return { grossRevenue, afterVat, venueShare, maadiProfitShareOwed, revenue, cogs, cogsAtItemPrice, salesAtItemPrice, cogsPct, overheadsTotal, salariesTotal, depreciation, cardFees, totalOpex, grossProfit, netProfit, npPct };
   }
 
+  // Coffee Beats Events: revenue − day wages − overheads − stock consumed, per event day.
+  function computeEventsPnL(fromMonth, toMonth) {
+    const inR = (d) => { const m = String(d || "").slice(0, 7); return m >= fromMonth && m <= toMonth; };
+    const sum = (list, f) => list.reduce((a, x) => a + (Number(f(x)) || 0), 0);
+    const names = (list) => { const m = new Map(); list.forEach(n => { n = String(n || "").trim(); if (n) m.set(n.toLowerCase(), n); }); return [...m.values()].join(", "); };
+    const events = (state.special_dates || []).filter(e => e.branch === "events" && inR(e.date));
+    const revs = (state.event_extra_revenue || []).filter(r => inR(r.date));
+    const ovs = (state.overheads || []).filter(o => notTest(o) && isEventsOverhead(o) && o.paid !== false);
+    const dated = ovs.filter(o => o.event_date && inR(o.event_date));
+    const general = ovs.filter(o => !o.event_date && inR(o.month || o.date));   // Branch = Events, no particular day
+    const stock = (state.event_consumption || []).filter(r => !r.is_test && !r.voided_at && inR(r.event_date));
+    const wages = (state.rosters || []).filter(r => r.branch === "events" && r.user_id).map(r => {
+      const dt = new Date(r.week_of + "T12:00:00"); dt.setDate(dt.getDate() + ROSTER_DAYS.indexOf(r.day));
+      const date = localISODate(dt);
+      return { date, name: r.user_name, pay: (r.pay !== undefined && r.pay !== null && r.pay !== "") ? Number(r.pay) || 0 : eventsDefaultPay({ id: r.user_id }, date) };
+    }).filter(w => inR(w.date));
+    // Till sales count for Events only on an event day when Maadi was marked closed (team off-site).
+    const till = state.sales.filter(r => branchKey(r.branch) === "maadi" && isEventSaleDate(r.date) && inR(normalizeDate(r.date)) && !isBranchItemExcluded("maadi", r.category, r.item));
+    const norm = (x) => String(x || "").toLowerCase().replace(/\([^)]*\)/g, " ").replace(/[^a-z0-9]+/g, " ").trim();
+    const costByName = new Map(state.menu.map(m => [norm(m.name), Number(m.cost_egp) || 0]));
+    const dayOf = (r) => normalizeDate(r.date).slice(0, 10);
+    const dates = [...new Set([...events.map(e => e.date), ...revs.map(r => r.date), ...dated.map(o => o.event_date), ...stock.map(r => r.event_date), ...wages.map(w => w.date), ...till.map(dayOf)])].sort();
+    const days = dates.map(d => {
+      const rev = revs.filter(r => r.date === d), exp = dated.filter(o => o.event_date === d), used = stock.filter(r => r.event_date === d),
+        wg = wages.filter(w => w.date === d), tl = till.filter(r => dayOf(r) === d);
+      const tillNet = sum(tl, r => r.net_sales) / 1.14;
+      const tillCost = tl.reduce((a, r) => a + (costByName.get(norm(r.item)) || 0) * (Number(r.qty) || 0), 0);
+      const x = {
+        d, title: names(events.filter(e => e.date === d).map(e => e.title)) || names(rev.map(r => r.title)) || names(exp.map(o => o.event_name)) || names(used.map(r => r.event_name)),
+        rev: sum(rev, r => r.amount) + tillNet, till: tillNet, hasRev: rev.length > 0 || tl.length > 0,
+        wage: sum(wg, w => w.pay), wageNames: wg.map(w => `${w.name} ${money(w.pay)}`).join(" · "),
+        exp: sum(exp, o => o.amount), hasExp: exp.length > 0 || wg.length > 0,
+        used: sum(used, evRecCost) + tillCost, tillCost, hasUsed: used.length > 0 || tillCost > 0,
+        by: [...new Set(rev.map(r => r.by_name).filter(Boolean))].join(", "),
+      };
+      x.exp += x.wage;
+      return x;
+    });
+    const generalExp = sum(general, o => o.amount);
+    const t = { rev: sum(days, x => x.rev), wage: sum(days, x => x.wage), exp: sum(days, x => x.exp) + generalExp, used: sum(days, x => x.used) };
+    t.overheads = t.exp - t.wage;
+    t.costs = t.exp + t.used;
+    t.profit = t.rev - t.costs;
+    return { days, general, generalExp, events, ...t };
+  }
+
   // Owner-only: extra revenue added by hand per Coffee Beats Events day (see the roster's
   // events tile). Kept out of Counterpoint and out of "Total revenue" on purpose — it would
   // otherwise create a variance between Counterpoint's branch sales and the ops P&L at month
   // end. Surfaced here as its own small line + total instead.
-  const eventRevenueForMonth = (month) => (state.event_extra_revenue || [])
-    .filter(r => String(r.date || "").slice(0, 7) === month)
-    .reduce((s, r) => s + (Number(r.amount) || 0), 0);
-
   const trendCard = el("div", { class: "card", style: { marginTop: "10px" } });
   trendCard.appendChild(el("h2", {}, "Net profit % by month — Maadi, OX & combined"));
   const trendMonths = [...new Set([...salesIndex.keys()].map(k => k.slice(k.indexOf("|")+1)))]
@@ -20089,18 +20141,16 @@ routes.dashboard = function (u, params) {
       // events tile). It is NOT part of Total revenue above — Counterpoint never sees it, so
       // keeping it out of that line avoids a Counterpoint-vs-ops variance. Shown instead as
       // its own small line + a small combined total, visible to the owner only.
-      const eventRevenue = Number(opts.eventRevenue) || 0;
-      const eventRevenueRows = (u && u.role === "owner" && opts.eventRevenue != null) ? [
-        el("tr", { style: { background: "rgba(16,185,129,0.07)" } }, [
-          el("td", { class: "muted" }, "🎪 Events extra revenue (owner only — not in Counterpoint)"),
-          dash(), dash(),
-          el("td", { class: "num" }, eventRevenue ? money(Math.round(eventRevenue)) : "—"),
-        ]),
-        el("tr", { style: { fontWeight: "700", background: "rgba(16,185,129,0.07)" } }, [
-          el("td", { class: "muted" }, "Small total — revenue incl. events (owner only)"),
-          dash(), dash(),
-          el("td", { class: "num" }, money(Math.round((cGross || 0) + eventRevenue))),
-        ]),
+      const ev = opts.events;
+      const evRow = (label, v, strong, cls) => el("tr", { style: Object.assign({ background: "rgba(16,185,129,0.07)" }, strong ? { fontWeight: "700" } : {}) }, [
+        el("td", { class: cls || "" }, label), dash(), dash(),
+        el("td", { class: "num" }, v ? money(Math.round(v)) : "—"),
+      ]);
+      const eventRevenueRows = (u && u.role === "owner" && ev && (ev.rev || ev.costs)) ? [
+        evRow("🎪 Events revenue", ev.rev, false, "muted"),
+        evRow("🎪 Events costs (day wages + overheads + stock used)", -ev.costs, false, "muted"),
+        evRow("🎪 Events profit", ev.profit, true),
+        evRow("Net profit incl. events", cNet + ev.profit, true),
       ] : [];
 
       // Year-total blocks stay fully expanded; each month is a collapsible row that
@@ -20111,7 +20161,6 @@ routes.dashboard = function (u, params) {
       // the always-visible Net profit line, plus the Maadi profit-share memo after it).
       const detailRows = [
         el("tr", {}, [ el("td", {}, "Total revenue"), moneyCell(mGross), moneyCell(zGross), moneyCell(cGross || null) ]),
-        ...eventRevenueRows,
         el("tr", {}, [ el("td", { class: "muted" }, "Revenue after 14% VAT"), moneyCell(mAfterVat), moneyCell(zAfterVat), moneyCell(cAfterVat || null) ]),
         el("tr", {}, [ el("td", {}, "COGS % (on net price)"), cogsPctCell(maadiPnl ? maadiPnl.cogsPct : null), cogsPctCell(zawyaPnl ? zawyaPnl.cogsPct : null), cogsPctCell(cCogsPct) ]),
         el("tr", {}, [ el("td", { class: "muted" }, "Venue revenue share — OX 10%"), dash(), negCell(zVenue), negCell(cVenue || null) ]),
@@ -20148,6 +20197,9 @@ routes.dashboard = function (u, params) {
       rows.push(...detailRows);
       rows.push(el("tr", { style: collapsible ? { fontWeight: "700" } : {} }, [ el("td", {}, "Net profit"), netCell(mNet, mRev), netCell(zNet, zRev), netCell((cOperating || loan) ? cNet : null, cRev) ]));
       rows.push(memoRow);
+      rows.push(...eventRevenueRows);
+      hideable.push(...eventRevenueRows);
+      if (collapsible) applyOpen();
     };
 
     // Grouped by calendar year so a "Total" block accumulates Jan → Dec year-to-date —
@@ -20161,15 +20213,16 @@ routes.dashboard = function (u, params) {
       // total block exactly like a month.
       const mk = () => ({ grossRevenue: 0, afterVat: 0, revenue: 0, netProfit: 0, venueShare: 0, cardFees: 0, maadiProfitShareOwed: 0, cogsAtItemPrice: 0, salesAtItemPrice: 0, cogsPct: null });
       const yMaadi = mk(); const yZawya = mk();
-      let yHasMaadi = false, yHasZawya = false, yLoan = 0, yEventRevenue = 0;
+      let yHasMaadi = false, yHasZawya = false, yLoan = 0;
+      const yEv = { rev: 0, costs: 0, profit: 0 };
       for (const m of monthsInYear) {
         const maadiPnl = salesIndex.has("maadi|"+m) ? computeMonthPnL("maadi", m) : null;
         const zawyaPnl = salesIndex.has("ox|"+m) ? computeMonthPnL("ox", m) : (!zawyaHidden() && salesIndex.has("zawya|"+m)) ? computeMonthPnL("zawya", m) : null;
         const loan = loanForMonth(m);
         yLoan += loan;
-        const mEventRevenue = eventRevenueForMonth(m);
-        yEventRevenue += mEventRevenue;
-        combinedNetByMonth.set(m, (maadiPnl ? maadiPnl.netProfit : 0) + (zawyaPnl ? zawyaPnl.netProfit : 0) - loan);
+        const mEv = computeEventsPnL(m, m);
+        yEv.rev += mEv.rev; yEv.costs += mEv.costs; yEv.profit += mEv.profit;
+        combinedNetByMonth.set(m, (maadiPnl ? maadiPnl.netProfit : 0) + (zawyaPnl ? zawyaPnl.netProfit : 0) - loan + (u.role === "owner" ? mEv.profit : -mEv.costs));
 
         for (const [pnl, acc, flag] of [[maadiPnl, yMaadi, "M"], [zawyaPnl, yZawya, "Z"]]) {
           if (!pnl) continue;
@@ -20179,18 +20232,18 @@ routes.dashboard = function (u, params) {
           acc.venueShare += pnl.venueShare; acc.maadiProfitShareOwed += pnl.maadiProfitShareOwed; acc.cardFees += pnl.cardFees || 0;
           acc.cogsAtItemPrice += pnl.cogsAtItemPrice; acc.salesAtItemPrice += pnl.salesAtItemPrice;
         }
-        pushBlock(m, maadiPnl, zawyaPnl, { loan, eventRevenue: mEventRevenue });
+        pushBlock(m, maadiPnl, zawyaPnl, { loan, events: mEv });
       }
       yMaadi.cogsPct = yMaadi.salesAtItemPrice ? (yMaadi.cogsAtItemPrice / yMaadi.salesAtItemPrice) * 100 : null;
       yZawya.cogsPct = yZawya.salesAtItemPrice ? (yZawya.cogsAtItemPrice / yZawya.salesAtItemPrice) * 100 : null;
-      pushBlock(`${y} total (Jan–Dec)`, yHasMaadi ? yMaadi : null, yHasZawya ? yZawya : null, { total: true, loan: yLoan, eventRevenue: yEventRevenue });
+      pushBlock(`${y} total (Jan–Dec)`, yHasMaadi ? yMaadi : null, yHasZawya ? yZawya : null, { total: true, loan: yLoan, events: yEv });
     }
     trendCard.appendChild(el("table", {}, [
       el("thead", {}, el("tr", {}, ["", "Maadi", "OX", "Combined"].map((h,i) => el("th", i > 0 ? { class: "num" } : {}, h)))),
       el("tbody", {}, rows),
     ]));
     trendCard.appendChild(el("div", { class: "muted small", style: { marginTop: "8px" } },
-      `Each month is a mini P&L. Total revenue is POS net sales before any deduction; "Revenue after 14% VAT" divides it by 1.14 (both branches) — that is the single revenue base every margin below is measured against, so Maadi and OX compare directly to each other and to industry benchmarks. COGS % is item recipe cost ÷ item menu price (only items with both known) — a VAT-neutral ratio. "Venue revenue share — OX 10%" is OX's location cost: the venue takes 10% of its after-VAT sales. It's a real, already-paid operating expense (not a cut to the revenue line) and is inside every OX margin and its net profit below. EBITDA / operating / net margin per branch are (after-VAT revenue − COGS − paid overheads − per-barista salary share − OX venue share) ÷ after-VAT revenue and show the same figure (no depreciation, interest or profit tax tracked per branch). "Maadi profit-share owed (10%, never paid)" is a memo only — Maadi's deal is 10% of profit, but it has never been invoiced or paid because monthly profit was never formally recorded, so it does NOT reduce Maadi's net profit here; it just shows what would be owed. The company loan (borrowed 600K, repaying 750K in 12 quarterly payments) hits profit only as interest — 12,500/quarter ≈ 4,167/month — and only for quarters ticked paid in Monthly Overheads → Company loan. It's charged only to Combined, so Combined's net margin sits below its operating margin while the branches' don't. The principal half of each payment (50,000/quarter) never touches the P&L. Combined COGS % is cost-weighted; combined margin is Σ profit ÷ Σ after-VAT revenue — never an average of the two branch %s. Year total blocks accumulate Jan → Dec. Salaries are allocated per barista to the branch they work at (rotating staff split 50/50) — Monthly Overheads → Staff salaries.`));
+      `Each month is a mini P&L. Total revenue is POS net sales before any deduction; "Revenue after 14% VAT" divides it by 1.14 (both branches) — that is the single revenue base every margin below is measured against, so Maadi and OX compare directly to each other and to industry benchmarks. COGS % is item recipe cost ÷ item menu price (only items with both known) — a VAT-neutral ratio. "Venue revenue share — OX 10%" is OX's location cost: the venue takes 10% of its after-VAT sales. It's a real, already-paid operating expense (not a cut to the revenue line) and is inside every OX margin and its net profit below. EBITDA / operating / net margin per branch are (after-VAT revenue − COGS − paid overheads − per-barista salary share − OX venue share) ÷ after-VAT revenue and show the same figure (no depreciation, interest or profit tax tracked per branch). "Maadi profit-share owed (10%, never paid)" is a memo only — Maadi's deal is 10% of profit, but it has never been invoiced or paid because monthly profit was never formally recorded, so it does NOT reduce Maadi's net profit here; it just shows what would be owed. The company loan (borrowed 600K, repaying 750K in 12 quarterly payments) hits profit only as interest — 12,500/quarter ≈ 4,167/month — and only for quarters ticked paid in Monthly Overheads → Company loan. It's charged only to Combined, so Combined's net margin sits below its operating margin while the branches' don't. The principal half of each payment (50,000/quarter) never touches the P&L. Combined COGS % is cost-weighted; combined margin is Σ profit ÷ Σ after-VAT revenue — never an average of the two branch %s. Year total blocks accumulate Jan → Dec. Salaries are allocated per barista to the branch they work at (rotating staff split 50/50) — Monthly Overheads → Staff salaries. Coffee Beats Events is kept separate: its day wages, its overheads and the stock it used are not in Maadi or OX.`));
   }
   secPnl.appendChild(trendCard);
 
@@ -20342,8 +20395,6 @@ routes.dashboard = function (u, params) {
   const eventCard = el("div", { class: "card", style: { marginTop: "10px", display: branch === "events" ? "" : "none", borderColor: "var(--accent-2)" } });
   eventCard.appendChild(el("h2", {}, "🎪 External Event"));
   const _ec = (state.events_config && state.events_config[0]) || {};
-  const evNameIn = el("input", { type: "text", placeholder: "Display name (e.g. Alma Market, El Gouna Festival)", value: _ec.name || "",
-    style: { width: "100%", padding: "8px", borderRadius: "8px", border: "1px solid var(--border)", boxSizing: "border-box", marginBottom: "8px" } });
   const evNotesIn = el("textarea", { placeholder: "Notes (optional) — location, organiser, anything useful", rows: 2,
     style: { width: "100%", padding: "8px", borderRadius: "8px", border: "1px solid var(--border)", boxSizing: "border-box", marginBottom: "8px" } });
   evNotesIn.value = _ec.notes || "";
@@ -20399,15 +20450,14 @@ routes.dashboard = function (u, params) {
   }
 
   const saveEvBtn = el("button", { class: "btn", onClick: () => {
-    state.events_config = [{ name: evNameIn.value.trim(), notes: evNotesIn.value.trim() }];
+    state.events_config = [{ notes: evNotesIn.value.trim() }];
     saveState();
     toast("Event config saved");
     draw();
-  }}, "Save label & notes");
+  }}, "Save notes");
 
   eventCard.appendChild(el("div", { class: "muted small", style: { marginBottom: "8px" } },
     "Event dates are pulled automatically from the Calendar in the Schedule page. Use the button below to sync any new dates."));
-  eventCard.appendChild(evNameIn);
   eventCard.appendChild(el("div", { class: "muted small", style: { marginBottom: "4px" } }, "Notes:"));
   eventCard.appendChild(evNotesIn);
   eventCard.appendChild(saveEvBtn);
@@ -20512,59 +20562,57 @@ routes.dashboard = function (u, params) {
     const rangeMonths = monthsInRange(monthFrom, monthTo);
     const rangeLabel = monthFrom === monthTo ? monthFrom : `${monthFrom} → ${monthTo} (${rangeMonths.length} months)`;
     if (branch === "events") {
-      const evName = _evCfg.name || "Events";
       const evDayCount = _evDays.size;
       // Get full event entries for display (with titles)
       const _evEntries = (state.special_dates || [])
         .filter(e => e.branch === "events" && e.date >= monthFrom + "-01" && e.date <= monthTo + "-31")
         .sort((a,b) => a.date.localeCompare(b.date));
-      diag.appendChild(el("div", { style: { fontSize: "20px", fontWeight: "700" } }, `🎪 ${evName}`));
+      diag.appendChild(el("div", { style: { fontSize: "20px", fontWeight: "700" } }, T("🎪 Coffee Beats Events", "🎪 فعاليات Coffee Beats")));
       diag.appendChild(el("div", { class: "muted small", style: { marginTop: "4px" } },
-        evDayCount ? `${evDayCount} event day(s) in range · sales moved out of Maadi (Maadi's till on event days)` : "No event dates in this range — sync from Calendar or add them in Schedule → Special Dates"));
+        evDayCount ? `${evDayCount} event day(s) in range · kept separate from Maadi and OX` : "No event dates in this range — sync from Calendar or add them in Schedule → Special Dates"));
       if (_evCfg.notes) diag.appendChild(el("div", { class: "muted small" }, _evCfg.notes));
-      // Costs logged directly against Events (Overheads → Branch = 🎪 Events, plus Event Stock Usage). Separate from Maadi + OX.
-      {
-        const inM = (d) => { const m = String(d || "").slice(0, 7); return m >= monthFrom && m <= monthTo; };
-        const evOv = (state.overheads || []).filter(o => notTest(o) && o.branch === "events" && inM(o.date || o.month));
-        const evPu = (state.event_consumption || []).filter(r => !r.is_test && !r.voided_at && inM(r.event_date));
-        const ovT = evOv.reduce((a, o) => a + (Number(o.amount) || 0), 0), puT = evPu.reduce((a, r) => a + evRecCost(r), 0);
-        diag.appendChild(el("div", { class: "card", style: { marginTop: "8px" } }, [
-          el("div", { style: { fontWeight: "700" } }, T("🎪 Events costs (not part of any branch)", "🎪 تكاليف الفعاليات (خارج أي فرع)")),
-          el("div", { class: "muted small" }, T(`Overheads ${money(ovT)} (${evOv.length}) · Stock used ${money(Math.round(puT))} (${evPu.length}) · Total ${money(ovT + puT)}`,
-            `مصروفات ${money(ovT)} (${evOv.length}) · مخزون مستهلك ${money(Math.round(puT))} (${evPu.length}) · الإجمالي ${money(ovT + puT)}`)),
-        ]));
-      }
-      // Owner-only: the revenue typed per day on the Weekly Schedule's events row, day by day.
-      const _evRev = u.role === "owner"
-        ? (state.event_extra_revenue || []).filter(r => String(r.date || "").slice(0, 7) >= monthFrom && String(r.date || "").slice(0, 7) <= monthTo)
-        : [];
       if (u.role === "owner") {
-        const _evExp = (state.overheads || []).filter(o => notTest(o) && o.event_date && o.event_date.slice(0, 7) >= monthFrom && o.event_date.slice(0, 7) <= monthTo);
-        const expOn = (d) => _evExp.filter(o => o.event_date === d).reduce((a, o) => a + (Number(o.amount) || 0), 0);
-        const days = [...new Set([..._evDays, ..._evRev.map(r => r.date), ..._evExp.map(o => o.event_date)])].sort();
-        if (days.length) {
-          const total = _evRev.reduce((a, r) => a + (Number(r.amount) || 0), 0);
-          const rows = days.map(d => {
-            const rev = _evRev.filter(r => r.date === d);
-            const exp = _evExp.filter(o => o.event_date === d);
-            const title = _evEntries.filter(e => e.date === d).map(e => e.title).filter(Boolean).join(", ") || rev.map(r => r.title).filter(Boolean).join(", ") || [...new Set(exp.map(o => o.event_name))].join(", ");
-            return el("tr", {}, [
-              el("td", {}, d),
-              el("td", {}, title || "—"),
-              el("td", { class: "num" }, rev.length ? money(rev.reduce((a, r) => a + (Number(r.amount) || 0), 0)) : "—"),
-              el("td", { class: "num" }, exp.length ? money(expOn(d)) : "—"),
-              el("td", { class: "muted small" }, rev.map(r => r.by_name).filter(Boolean).join(", ")),
-            ]);
-          });
-          diag.appendChild(el("div", { class: "card", style: { marginTop: "8px" } }, [
-            el("div", { style: { fontWeight: "700" } }, T("💰 Event revenue by day (owner only)", "💰 إيراد الفعاليات يوم بيوم (المالك فقط)")),
-            el("div", { class: "muted small" }, T("Revenue: added by hand on the Weekly Schedule (not in Counterpoint, not part of Total revenue). Expenses: overheads tagged to the event — still counted in the branch they were logged under.", "الإيراد: مضاف يدوياً من الجدول الأسبوعي (غير موجود في Counterpoint وليس ضمن إجمالي الإيراد). المصروفات: المصاريف المربوطة بالفعالية — وتظل محسوبة على الفرع المسجلة عليه.")),
-            el("table", {}, [
-              el("thead", {}, el("tr", {}, [el("th", {}, T("Date","التاريخ")), el("th", {}, T("Event","الفعالية")), el("th", { class: "num" }, T("Revenue","الإيراد")), el("th", { class: "num" }, T("Expenses","المصروفات")), el("th", {}, T("By","بواسطة"))])),
-              el("tbody", {}, [...rows, el("tr", {}, [el("td", { style: { fontWeight: "700" } }, T("Total","الإجمالي")), el("td", {}, ""), el("td", { class: "num", style: { fontWeight: "700" } }, money(total)), el("td", { class: "num", style: { fontWeight: "700" } }, money(_evExp.reduce((a, o) => a + (Number(o.amount) || 0), 0))), el("td", {}, "")])]),
-            ]),
-          ]));
+        const ev = computeEventsPnL(monthFrom, monthTo);
+        diag.appendChild(el("div", { class: "grid c2", style: { marginTop: "8px" } }, [
+          kpi(T("Events revenue", "إيراد الفعاليات"), money(Math.round(ev.rev)), ""),
+          kpi(T("Day wages", "أجور الأيام"), money(Math.round(ev.wage)), T("from the Weekly Schedule", "من الجدول الأسبوعي")),
+          kpi(T("Overheads", "المصاريف"), money(Math.round(ev.overheads)), ""),
+          kpi(T("Stock used", "المخزون المستهلك"), money(Math.round(ev.used)), T("taken from Maadi's stock", "من مخزون المعادي")),
+          kpi(T("Events profit", "ربح الفعاليات"), money(Math.round(ev.profit)), ev.rev ? (ev.profit / ev.rev * 100).toFixed(1) + "%" : "—"),
+        ]));
+        // Same event name on days at most 3 days apart = one event (a repeat next month stays separate).
+        const groups = [];
+        for (const r of ev.days) {
+          const g = r.title && groups.find(g => g.key === r.title.toLowerCase() && (new Date(r.d) - new Date(g.rows[g.rows.length - 1].d)) <= 3 * 86400000);
+          if (g) g.rows.push(r); else groups.push({ key: r.title.toLowerCase(), rows: [r] });
         }
+        const sum = (list, f) => list.reduce((a, x) => a + f(x), 0);
+        const note = (t) => el("div", { class: "muted small", style: { fontSize: "11px" } }, t);
+        const cell = (v, bold) => el("td", { class: "num", style: bold ? { fontWeight: "700" } : {} }, v);
+        const profitCell = (v, bold) => el("td", { class: "num", style: { fontWeight: bold ? "700" : "", color: v < 0 ? "var(--bad)" : "var(--ok)" } }, money(Math.round(v)));
+        const sumRow = (label, rv, ex, us, style) => el("tr", { style }, [el("td", { colspan: "2", style: { fontWeight: "700" } }, label), cell(money(Math.round(rv)), true), cell(money(Math.round(ex)), true), cell(money(Math.round(us)), true), profitCell(rv - ex - us, true), el("td", {}, "")]);
+        const rows = [];
+        for (const g of groups) {
+          for (const r of g.rows) rows.push(el("tr", {}, [
+            el("td", {}, r.d),
+            el("td", {}, r.title || "—"),
+            el("td", { class: "num" }, [r.hasRev ? money(Math.round(r.rev)) : "—", r.till ? note(`${T("incl. till", "منها كاشير")} ${money(Math.round(r.till))}`) : null]),
+            el("td", { class: "num" }, [r.hasExp ? money(r.exp) : "—", r.wageNames ? note(`${T("incl. wages", "منها أجور")} ${money(r.wage)}: ${r.wageNames}`) : null]),
+            cell(r.hasUsed ? money(Math.round(r.used)) : "—"),
+            r.hasRev || r.hasExp || r.hasUsed ? profitCell(r.rev - r.exp - r.used) : cell("—"),
+            el("td", { class: "muted small" }, r.by),
+          ]));
+          if (g.rows.length > 1) rows.push(sumRow(T(`${g.rows[0].title} — total, ${g.rows.length} days`, `${g.rows[0].title} — الإجمالي، ${g.rows.length} أيام`), sum(g.rows, x => x.rev), sum(g.rows, x => x.exp), sum(g.rows, x => x.used), { background: "var(--bg)" }));
+        }
+        if (ev.general.length) rows.push(el("tr", {}, [el("td", { colspan: "2" }, T(`Events overheads not tied to a day (${ev.general.length})`, `مصاريف فعاليات غير مربوطة بيوم (${ev.general.length})`)), cell("—"), cell(money(ev.generalExp)), cell("—"), profitCell(-ev.generalExp), el("td", {}, "")]));
+        if (rows.length) diag.appendChild(el("div", { class: "card", style: { marginTop: "8px", overflowX: "auto" } }, [
+          el("div", { style: { fontWeight: "700" } }, T("💰 Event revenue & profit by day (owner only)", "💰 إيراد وربح الفعاليات يوم بيوم (المالك فقط)")),
+          el("div", { class: "muted small" }, T("Profit = revenue − expenses − stock used. Revenue is what you added on the Weekly Schedule (plus till sales only if Maadi was marked closed that day). Expenses are day wages from the Weekly Schedule plus event overheads. Stock used comes from Event Stock Usage. None of this is counted in Maadi or OX.", "الربح = الإيراد − المصروفات − المخزون المستهلك. الإيراد هو ما أضفته في الجدول الأسبوعي (ومبيعات الكاشير فقط لو المعادي مسجّل مغلق في اليوم). المصروفات هي أجور الأيام من الجدول مع مصاريف الفعاليات. المخزون المستهلك من تسجيل استهلاك الفعاليات. لا شيء من هذا محسوب على المعادي أو OX.")),
+          el("table", {}, [
+            el("thead", {}, el("tr", {}, [el("th", {}, T("Date","التاريخ")), el("th", {}, T("Event","الفعالية")), ...[T("Revenue","الإيراد"), T("Expenses","المصروفات"), T("Stock used","المخزون"), T("Profit","الربح")].map(h => el("th", { class: "num" }, h)), el("th", {}, T("By","بواسطة"))])),
+            el("tbody", {}, [...rows, sumRow(T("All events","كل الفعاليات"), ev.rev, ev.exp, ev.used, {})]),
+          ]),
+        ]));
       } else if (evDayCount) {
         const pills = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "8px" } });
         _evEntries.forEach(e => pills.appendChild(el("span", { class: "chip" }, `${e.date}${e.title ? " · " + e.title : ""}`)));
@@ -20605,6 +20653,7 @@ routes.dashboard = function (u, params) {
     }
 
     body.innerHTML = "";
+    if (branch === "events") return;   // Events has its own summary above — no branch cards
     const monthStart    = monthFrom + "-01";
     const nextMonthStart = (() => { const d = new Date(monthTo + "-01"); d.setMonth(d.getMonth()+1); return d.toISOString().slice(0,10); })();
 
@@ -20617,9 +20666,8 @@ routes.dashboard = function (u, params) {
     // Filter by branch + date, and strip third-party concession items from all calculations
     // at runtime — water stays Zawya-only (Maadi's water is Coffee Beats' own product).
     const sales = state.sales.filter(s => {
-      if (branch === "events") return branchKey(s.branch) === "maadi" && _isEventDay(s.date);
       const excluded = isBranchItemExcluded(branch, s.category, s.item);
-      return branchKey(s.branch) === branch && inRange(s.date) && !excluded && !(branch === "maadi" && _isEventDay(s.date));
+      return branchKey(s.branch) === branch && inRange(s.date) && !excluded && !(branch === "maadi" && isEventSaleDate(s.date));
     });
     // Waste + stock purchases stay with Maadi (the stock is Maadi's); only sales move to Events.
     const waste = branch === "events"
@@ -20661,7 +20709,7 @@ routes.dashboard = function (u, params) {
     // For regular branches: filter by branch + month range.
     const orderItemsInRange = branch === "events"
       ? (state.order_items || []).filter(i => i.branch === "maadi" && _isEventDay(i.date || i.month + "-15"))
-      : (state.order_items || []).filter(i => i.branch === branch && i.month >= monthFrom && i.month <= monthTo && !(branch === "maadi" && i.date && _isEventDay(i.date)));
+      : (state.order_items || []).filter(i => i.branch === branch && i.month >= monthFrom && i.month <= monthTo && !(branch === "maadi" && i.date && isEventSaleDate(i.date)));
     const qtyByItem = new Map();
     for (const i of orderItemsInRange) {
       const k = normName(i.name);
@@ -20723,6 +20771,20 @@ routes.dashboard = function (u, params) {
     let snapshotNote = "";
     if (!opening) snapshotNote = "No opening snapshot.";
     else if (!closing || closing.id === opening?.id) snapshotNote = "No closing snapshot for this month yet — theoretical consumption unavailable.";
+    // Stock events took from this branch between the two counts is the events' cost, not the branch's.
+    const eventUsed = {};
+    let eventUsedCost = 0;
+    if (opening && closing && closing.id !== opening.id) {
+      const from = _snapDay(opening) === monthStart ? localISODate(new Date(new Date(monthStart + "T12:00:00").getTime() - 86400000)) : _snapDay(opening);
+      for (const r of (state.event_consumption || [])) {
+        if (r.is_test || r.voided_at || r.branch !== branch || !(r.event_date > from && r.event_date <= _snapDay(closing))) continue;
+        for (const l of (r.lines || [])) {
+          eventUsed[l.inv_item_id] = (eventUsed[l.inv_item_id] || 0) + (Number(l.qty_canonical) || 0);
+          const c = lastUnitCost(l.inv_item_id);
+          if (c != null) eventUsedCost += c * (Number(l.qty_canonical) || 0);
+        }
+      }
+    }
     const theoretical = {};
     const theoRows = {};   // item_id -> { o, p, c, counted } for the item-by-item variance
     if (opening && closing && closing.id !== opening.id) {
@@ -20731,8 +20793,8 @@ routes.dashboard = function (u, params) {
         const o = opening.entries.find(e => e.branch === branch && e.item_id === it.id)?.qty || 0;
         const cqty = closing.entries.find(e => e.branch === branch && e.item_id === it.id)?.qty || 0;
         const p = purch.reduce((s,pp) => s + pp.lines.filter(l => l.inv_item_id === it.id).reduce((ss,ll)=>ss+(Number(ll.qty_canonical)||0),0), 0);
-        theoretical[it.id] = o + p - cqty;
-        theoRows[it.id] = { o: Number(o) || 0, p, c: Number(cqty) || 0, counted: closingCounted ? closingCounted.has(it.id) : null };
+        theoretical[it.id] = o + p - cqty - (eventUsed[it.id] || 0);
+        theoRows[it.id] = { ev: eventUsed[it.id] || 0, o: Number(o) || 0, p, c: Number(cqty) || 0, counted: closingCounted ? closingCounted.has(it.id) : null };
       }
     }
     let theoreticalCost = 0, theoreticalCounted = 0;
@@ -20748,7 +20810,7 @@ routes.dashboard = function (u, params) {
     // are shown in the Overheads screen but excluded here until marked paid.
     const _ohBranch = branch === "events" ? "maadi" : branch;
     const ohRows = branch === "events" ? [] : state.overheads.filter(o =>
-      (o.branch ? branchKey(o.branch) === _ohBranch : true) &&
+      (o.branch ? branchKey(o.branch) === _ohBranch : true) && !isEventsOverhead(o) &&
       ((o.month || "") >= monthFrom && (o.month || "") <= monthTo) &&
       (o.paid !== false)
     );
@@ -20852,6 +20914,7 @@ routes.dashboard = function (u, params) {
       el("h2", {}, "P&L close — COGS reconciliation"),
       el("div", { class: "kv" }, [ el("div", { class: "k" }, "COGS from sales × item cost"), el("div", { class: "v" }, money(cogsSales)) ]),
       el("div", { class: "kv" }, [ el("div", { class: "k" }, "COGS theoretical (opening + purchases − closing)"), el("div", { class: "v" }, closing && opening && closing.id!==opening.id ? money(theoreticalCost) : "—") ]),
+      eventUsedCost ? el("div", { class: "kv" }, [ el("div", { class: "k muted" }, "Stock used by events — already taken out of theoretical (counted under Events)"), el("div", { class: "v muted" }, money(Math.round(eventUsedCost))) ]) : null,
       el("div", { class: "kv" }, [ el("div", { class: "k" }, "Waste cost"), el("div", { class: "v" }, money(wasteCost)) ]),
       el("div", { class: "kv" }, [ el("div", { class: "k" }, "Waste as % of net revenue (before VAT)"), el("div", { class: "v" }, revenueAfterVat > 0 ? (wasteCost / revenueAfterVat * 100).toFixed(2) + "%" : "—") ]),
       el("div", { class: "kv" }, [ el("div", { class: "k" }, "Theoretical − sales-derived (variance)"), el("div", { class: "v" }, (closing && opening && closing.id!==opening.id) ? money(theoreticalCost - cogsSales) : "—") ]),
@@ -20877,7 +20940,7 @@ routes.dashboard = function (u, params) {
         const _perPerson = (state.users || []).filter(x => ["barista","head_barista"].includes(x.role)).map(p => {
           const share = staffSalaryShareForBranch(p.id, _salaryBranch);
           if (share <= 0) return null;
-          const amt = rangeMonths.reduce((s, m) => s + (salaryStaffForMonth(m).some(x => x.id === p.id) ? salaryCostForMonth(p.id, m) * share : 0), 0);
+          const amt = rangeMonths.reduce((s, m) => s + (salaryStaffForMonth(m).some(x => x.id === p.id) ? salaryCostExEvents(p.id, m) * share : 0), 0);
           return amt > 0 ? { name: p.name, amt: Math.round(amt), rotating: getStaffSalaryBranch(p.id) === "split" } : null;
         }).filter(Boolean).sort((a, b) => b.amt - a.amt);
         card.appendChild(el("div", { class: "kv" }, [
@@ -26886,7 +26949,7 @@ routes.app_guide = function (u) {
         "Each month, tick a bill as <strong>paid</strong> and enter the actual amount and date. This creates a record for that month only — editing the preset amount affects the current and future months, but never rewrites a past month's history.",
         "One-off costs (marketing, sponsorships, uniforms, maintenance, pest control, miscellaneous) are logged manually with <strong>➕</strong> whenever they happen, instead of monthly. Anything that adds to <strong>stock</strong> goes in Record Purchase instead — not here.",
         "<strong>Both branches:</strong> for a shared cost, pick <strong>🔀 Both branches</strong>, enter one total and OX's share % — it saves as two linked entries, one per branch, so each branch's P&L carries its part. Deleting one removes both.",
-        "<strong>For an event?</strong> When logging a one-off cost you can pick the event it belongs to, or tap <strong>🎪</strong> on an entry already logged. The Dashboard's Events tab then shows each event day's expenses next to its revenue. It is a label only: the cost stays in the branch you chose. For older entries, open <strong>🎪 Link older expenses to events</strong> at the bottom of the screen: every past one-off expense is listed, month by month.",
+        "<strong>For an event?</strong> When logging a one-off cost you can pick the event it belongs to, or tap <strong>🎪</strong> on an entry already logged. The Dashboard's Events tab then shows each event day's revenue, expenses, stock used and profit, with a total for events that run several days. A tagged expense counts under Events, not under the branch. For older entries, open <strong>🎪 Link older expenses to events</strong> at the bottom of the screen: every past one-off expense is listed, month by month.",
         "<strong>Paid from:</strong> choose Petty cash, Owner's bank, or Credit card and the app writes the matching drawdown automatically (petty-cash expense or bank-ledger entry). Leave it on <em>not tracked</em> if the cash movement is recorded elsewhere. The overhead line is always the expense in the P&L — the payment record is not double-counted.",
         "The page totals paid vs unpaid per branch — this total feeds directly into the Dashboard's profit calculation for that month.",
       ],
@@ -26895,7 +26958,7 @@ routes.app_guide = function (u) {
         "كل شهر، حدد الفاتورة كـ <strong>مدفوعة</strong> وأدخل المبلغ الفعلي والتاريخ. هذا يُنشئ سجلاً لذلك الشهر فقط — تعديل المبلغ المبدئي يؤثر على الشهر الحالي والمقبل فقط، ولا يغيّر تاريخ الأشهر السابقة أبداً.",
         "التكاليف لمرة واحدة (تسويق، رعاية، يونيفورم، صيانة، مكافحة حشرات، متفرقات) تُسجَّل يدوياً بزر <strong>➕</strong> عند حدوثها. أي شيء يُضاف إلى <strong>المخزون</strong> يُسجَّل في تسجيل مشترى وليس هنا.",
         "<strong>الفرعان معاً:</strong> للتكلفة المشتركة اختر <strong>🔀 الفرعان معاً</strong>، أدخل إجمالياً واحداً ونسبة OX — يُحفظ كقيدين مرتبطين، واحد لكل فرع، فيتحمّل كل فرع نصيبه. حذف أحدهما يحذف كليهما.",
-        "<strong>لفعالية معينة؟</strong> عند تسجيل مصروف لمرة واحدة يمكنك اختيار الفعالية التي يخصها، أو الضغط على <strong>🎪</strong> بجانب قيد مسجّل. يعرض تبويب الفعاليات في لوحة التقارير مصروفات كل يوم فعالية بجانب إيراده. هو وسم فقط: التكلفة تظل على الفرع الذي اخترته. للقيود القديمة افتح <strong>🎪 ربط المصروفات القديمة بالفعاليات</strong> أسفل الشاشة: تظهر كل المصروفات لمرة واحدة السابقة شهراً بشهر.",
+        "<strong>لفعالية معينة؟</strong> عند تسجيل مصروف لمرة واحدة يمكنك اختيار الفعالية التي يخصها، أو الضغط على <strong>🎪</strong> بجانب قيد مسجّل. يعرض تبويب الفعاليات في لوحة التقارير إيراد ومصروفات ومخزون وربح كل يوم فعالية، مع إجمالي للفعاليات الممتدة عدة أيام. المصروف المربوط بفعالية يُحسب على الفعاليات لا على الفرع. للقيود القديمة افتح <strong>🎪 ربط المصروفات القديمة بالفعاليات</strong> أسفل الشاشة: تظهر كل المصروفات لمرة واحدة السابقة شهراً بشهر.",
         "<strong>مدفوع من:</strong> اختر النثرية أو بنك المالك أو بطاقة الائتمان فيسجّل التطبيق الخصم المقابل تلقائياً (مصروف نثرية أو قيد بنكي). اتركه على <em>غير متتبَّع</em> إذا كانت حركة الكاش مسجلة في مكان آخر. قيد المصروف الثابت هو دائماً المصروف في الأرباح والخسائر — سجل الدفع لا يُحتسب مرتين.",
         "الصفحة تجمع المدفوع مقابل غير المدفوع لكل فرع — هذا الإجمالي يُستخدم مباشرةً في حساب الربح على لوحة التقارير لذلك الشهر.",
       ],
@@ -27059,7 +27122,7 @@ routes.app_guide = function (u) {
         "<strong>Profitability</strong> shows gross margin % (from menu cost data), and a <strong>P&L close</strong> section reconciles theoretical inventory usage (opening stock + purchases − closing stock) against what was actually sold, to sanity-check that COGS makes sense.",
         "Overheads + salaries for the period are pulled in automatically to show the full picture down to net profit.",
         "<strong>Top items by net revenue</strong> ranks menu items by how much money they brought in over the period.",
-        "The <strong>Events tab</strong> only shows days with an actual Coffee Beats Events entry (synced from the shared events calendar), and pulls Maadi's sales for just those specific days. The owner also sees <strong>Event revenue by day</strong> — the amounts added by hand on the Weekly Schedule, with a total.",
+        "The <strong>Events tab</strong> only shows days with an actual Coffee Beats Events entry (synced from the shared events calendar), and keeps Events completely separate from Maadi and OX: its own revenue, day wages, overheads and stock used. Purchases and stock stay shared; the stock an event used is valued and taken out of Maadi's consumption. The owner also sees <strong>Event revenue & profit by day</strong> — the amounts added by hand on the Weekly Schedule, minus staff wages (from the Weekly Schedule), tagged expenses and stock used, with totals.",
       ],
       ar_steps: [
         "شاشة للمالك والمحاسب ورئيس البريستا بها ثلاثة تبويبات: <strong>المعادي</strong>، <strong>OX</strong>، و<strong>Coffee Beats Events</strong>.",
@@ -27068,7 +27131,7 @@ routes.app_guide = function (u) {
         "<strong>الربحية</strong> تعرض نسبة الهامش الإجمالي (من بيانات تكلفة المنيو)، وقسم <strong>إغلاق الأرباح والخسائر</strong> يقارن الاستهلاك النظري للمخزون (المخزون الافتتاحي + المشتريات − المخزون الختامي) بما بيع فعلياً، للتأكد من منطقية تكلفة البضاعة المباعة.",
         "المصاريف الثابتة والرواتب لتلك الفترة تُدرج تلقائياً لإظهار الصورة الكاملة حتى صافي الربح.",
         "<strong>أفضل الأصناف حسب صافي الإيراد</strong> يرتب أصناف المنيو حسب المبلغ الذي حققته خلال الفترة.",
-        "<strong>تبويب الفعاليات</strong> يعرض فقط الأيام التي بها فعالية Coffee Beats Events فعلية (مُزامنة من تقويم الفعاليات المشترك)، ويسحب مبيعات المعادي لتلك الأيام تحديداً. ويرى المالك أيضاً <strong>إيراد الفعاليات يوم بيوم</strong> — المبالغ المضافة يدوياً من الجدول الأسبوعي مع الإجمالي.",
+        "<strong>تبويب الفعاليات</strong> يعرض فقط الأيام التي بها فعالية Coffee Beats Events فعلية (مُزامنة من تقويم الفعاليات المشترك)، ويحتفظ بالفعاليات منفصلة تماماً عن المعادي وOX: إيرادها وأجور أيامها ومصاريفها ومخزونها المستهلك. المشتريات والمخزون يظلان مشتركين، وقيمة ما استهلكته الفعالية تُخصم من استهلاك المعادي. ويرى المالك أيضاً <strong>إيراد وربح الفعاليات يوم بيوم</strong> — المبالغ المضافة يدوياً من الجدول الأسبوعي ناقص أجور الموظفين (من الجدول الأسبوعي) والمصروفات المربوطة والمخزون المستهلك، مع الإجماليات.",
       ],
     },
     {
