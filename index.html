@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261213-654 -->
+<!-- CB_BUILD:20261213-701 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261213-654";
+  var BUILD = "20261213-701";
   (function() {
     function checkFresh() {
       try {
@@ -5849,6 +5849,58 @@ const PURCHASE_PAID_BY_OPTS = () => [
   { label: T("Paid personally (reimburse later)","دُفع شخصياً (يُسدَّد لاحقاً)"), value: "owner_personal" },
   { label: T("Unpaid / credit","غير مدفوع / آجل"), value: "unpaid" },
 ];
+// ─── "Which event is this expense for?" (overheads) ───────────────────
+// A tag only: event_date + event_name on the overhead row. It never moves the cost between
+// branches — the Branch field still decides which P&L carries it.
+let _ovEventCal = [], _ovEventCalLoad = null;
+// Resolves once the events calendar has been read (or failed) — the pickers wait for it.
+function loadOverheadEventCal() {
+  if (!_ovEventCalLoad) {
+    const d = (n) => localISODate(new Date(Date.now() + n * 86400000));
+    _ovEventCalLoad = fetchCalEventsRange(d(-365), d(180)).then(list => { _ovEventCal = list; }).catch(() => {
+      _ovEventCalLoad = null;
+      toast(T("Events calendar not reachable — only saved events are listed","تقويم الفعاليات غير متاح — تظهر الفعاليات المحفوظة فقط"), "error");
+    });
+  }
+  return _ovEventCalLoad;
+}
+function overheadEventOptions(o) {
+  const seen = new Map();
+  const add = (date, name) => { name = String(name || "").trim(); if (date && name) seen.set(`${date}|${name}`, { value: `${date}|${name}`, label: `${date} · ${name}`, date }); };
+  (state.special_dates || []).filter(e => e.branch === "events").forEach(e => add(e.date, e.title));
+  _ovEventCal.forEach(e => add(e.date, e.summary));
+  (state.event_extra_revenue || []).forEach(r => add(r.date, String(r.title || "").trim()));
+  if (o) add(o.event_date, o.event_name);
+  const dist = (e) => Math.abs(new Date(e.date) - Date.now());   // nearest to today first, past or upcoming
+  return [{ value: "", label: T("— not for an event —","— ليس لفعالية —") }, ...[...seen.values()].sort((a, b) => dist(a) - dist(b))];
+}
+function overheadEventFromValue(v) {
+  const i = String(v || "").indexOf("|");
+  return i < 0 ? { event_date: "", event_name: "" } : { event_date: v.slice(0, i), event_name: v.slice(i + 1) };
+}
+function overheadEventField(o) {
+  return { key: "event", label: T("For an event? (optional)","لفعالية معينة؟ (اختياري)"), type: "select",
+    options: overheadEventOptions(o), value: o && o.event_name ? `${o.event_date}|${o.event_name}` : "" };
+}
+function overheadEventNote(o) { return o && o.event_name ? `🎪 ${o.event_name} · ${o.event_date}` : ""; }
+// 🎪 button: tag (or untag) an expense that is already logged; a "Both branches" split is tagged as one.
+function overheadEventBtn(o, redraw) {
+  return el("button", { class:"btn ghost", title:T("Which event?","لأي فعالية؟"), style:{ fontSize:"11px", padding:"2px 6px", minHeight:"22px" }, onClick: async () => {
+    await loadOverheadEventCal();
+    openPrompt({
+      title: T("Which event is this expense for?","هذا المصروف لأي فعالية؟"),
+      fields: [overheadEventField(o)],
+      onSubmit: (vals) => {
+        const tag = overheadEventFromValue(vals.event);
+        const at = now();
+        (state.overheads || []).filter(x => x.id === o.id || (o.link_id && x.link_id === o.link_id))
+          .forEach(x => Object.assign(x, tag, { last_edited_at: at }));
+        saveState(); toast(T("Saved","تم الحفظ")); redraw && redraw();
+      },
+    });
+  } }, "🎪");
+}
+
 // ✎ button for an overhead row: pick a new "paid from" and re-post the ledger rows.
 // Owner: any source, incl. "not tracked". Head barista (2026-12-12): may switch an entry to
 // any real source later — e.g. a bill first put on the credit card, then settled in cash.
@@ -14421,6 +14473,7 @@ function hiddenBuiltinOverheadCats() {
 }
 
 routes.overheads = function (u) {
+  loadOverheadEventCal();
   const wrap = el("div", {});
   wrap.appendChild(header("Monthly overheads", "Edit fixed amounts for both branches, then track payments month by month."));
 
@@ -14796,8 +14849,10 @@ routes.overheads = function (u) {
           el("div", { style:{ flex:"1" } }, [
             `${shared ? "🔀 " : ""}${catLabel}${r.label ? " — "+r.label : ""}`,
             el("div", { class:"muted small", style:{ fontSize:"11px" } }, paidFromNote(r)),
+            r.event_name ? el("div", { class:"muted small", style:{ fontSize:"11px" } }, overheadEventNote(r)) : null,
           ]),
           el("div", { style:{ fontWeight:"700", marginRight:"6px" } }, money(r.amount)),
+          overheadEventBtn(r, draw),
           overheadPaidFromEditBtn(r, draw),
           el("button", { class:"btn ghost", style:{ fontSize:"11px", padding:"2px 6px", minHeight:"22px" }, onClick:() => {
             if (shared) {
@@ -15223,7 +15278,8 @@ routes.overheads = function (u) {
     });
   }
 
-  function addOverhead(defaultCat, defaultBranch) {
+  async function addOverhead(defaultCat, defaultBranch) {
+    await loadOverheadEventCal();
     const catOptions = OVERHEAD_CATEGORIES.filter(c => !c.recurring && !c.maintenance)
       .map(c => ({ label: c.label, value: c.value }));
     const branchOptions = [
@@ -15238,6 +15294,7 @@ routes.overheads = function (u) {
       fields: [
         { key: "branch",   label: "Branch", type: "select", options: branchOptions, value: defaultBranch || "maadi" },
         { key: "category", label: "Category", type: "select", options: catOptions, value: defaultCat || "marketing_fees" },
+        overheadEventField(),
         { key: "label",    label: "Describe (required for Miscellaneous)", type: "text", value: "" },
         { key: "amount",   label: "Amount (EGP) — total; if 'Both', it's split across the two branches", type: "number", value: 0 },
         { key: "split_zawya_pct", label: "'Both' only — OX's share % (Maadi gets the rest)", type: "number", value: 50 },
@@ -15266,6 +15323,7 @@ routes.overheads = function (u) {
           paid_from: paidFrom,
           note: vals.note || "",
           by: s.by, by_name: s.by_name, at: s.at,
+          ...(vals.event ? overheadEventFromValue(vals.event) : {}),
           ...(extra || {}),
         });
         // Mirror the spend into petty cash / bank ledger, keyed by ref = overhead id
@@ -15342,6 +15400,7 @@ routes.overheads = function (u) {
 // with no extra wiring. Corrections go through Data Management.
 // ==============================================================
 routes.overhead_log_new = function (u) {
+  loadOverheadEventCal();
   const wrap = el("div", {});
   wrap.appendChild(header(
     T("Log an overhead","تسجيل مصروف ثابت"),
@@ -15394,11 +15453,12 @@ routes.overhead_log_new = function (u) {
             `${brLabel} · ${o.date || (o.at || "").slice(0,10)} · ${T("by","بواسطة")} ${o.by_name || o.by || "—"}${o.note ? " · " + o.note : ""}`),
           // How it was paid — shown so a missing / wrong source is visible to whoever logged it.
           el("div", { class: "muted small", style: { fontSize: "11px", color: o.paid && !o.paid_from ? "var(--bad)" : "" } }, paidFromNote(o)),
+          o.event_name ? el("div", { class: "muted small", style: { fontSize: "11px" } }, overheadEventNote(o)) : null,
         ]),
         el("div", { class: "v", style: { display: "flex", alignItems: "center", gap: "6px" } }, [
           el("span", {}, money(o.amount)),
           // Head barista + owner can change the payment source later (e.g. credit card → petty cash).
-          ...((u.role === "owner" || u.role === "head_barista") ? [overheadPaidFromEditBtn(o, () => render())] : []),
+          ...((u.role === "owner" || u.role === "head_barista") ? [overheadEventBtn(o, () => render()), overheadPaidFromEditBtn(o, () => render())] : []),
         ]),
       ]));
     }
@@ -15418,7 +15478,8 @@ routes.overhead_log_new = function (u) {
 
   wrap.appendChild(btnBack());
 
-  function addOverheadLine() {
+  async function addOverheadLine() {
+    await loadOverheadEventCal();
     const catOptions = OVERHEAD_CATEGORIES
       .filter(c => !c.recurring && !c.maintenance)
       .map(c => ({ label: c.label, value: c.value }));
@@ -15436,6 +15497,7 @@ routes.overhead_log_new = function (u) {
       fields: [
         { key: "branch",   label: T("Branch","الفرع"), type: "select", options: branchOptions, value: branchOptions[0] && branchOptions[0].value },
         { key: "category", label: T("Category","التصنيف"), type: "select", options: catOptions, value: "marketing_fees" },
+        overheadEventField(),
         { key: "label",    label: T("Describe (required for Miscellaneous)","الوصف (مطلوب للنثريات)"), type: "text", value: "" },
         { key: "amount",   label: T("Amount (EGP) — total; if 'Both', it's split across the two branches","المبلغ (ج.م) — الإجمالي؛ لو 'الاثنين' يتقسم على الفرعين"), type: "number", value: 0 },
         { key: "split_zawya_pct", label: T("'Both' only — OX's share % (Maadi gets the rest)","'الاثنين' فقط — نسبة OX % (الباقي للمعادي)"), type: "number", value: 50 },
@@ -15465,6 +15527,7 @@ routes.overhead_log_new = function (u) {
           paid_from: paidFrom,
           note: vals.note || "",
           by: s.by, by_name: s.by_name, at: s.at,
+          ...(vals.event ? overheadEventFromValue(vals.event) : {}),
           ...(extra || {}),
         });
         const mkLedger = (entry) => {
@@ -17779,7 +17842,7 @@ async function fetchCalEventsRange(isoFrom, isoTo) {
   tMax.setDate(tMax.getDate() + 1);
   const tMaxStr = localISODate(tMax) + "T00:00:00+02:00"; // local date, not UTC (UTC shifted back a day in Cairo and cut off the last day)
   const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(CB_CAL_ID)}/events`
-    + `?key=${encodeURIComponent(apiKey)}&singleEvents=true&orderBy=startTime`
+    + `?key=${encodeURIComponent(apiKey)}&singleEvents=true&orderBy=startTime&maxResults=2500`
     + `&timeMin=${encodeURIComponent(isoFrom + "T00:00:00+02:00")}`
     + `&timeMax=${encodeURIComponent(tMaxStr)}`;
   const ctrl = new AbortController();
@@ -20433,25 +20496,29 @@ routes.dashboard = function (u, params) {
         ? (state.event_extra_revenue || []).filter(r => String(r.date || "").slice(0, 7) >= monthFrom && String(r.date || "").slice(0, 7) <= monthTo)
         : [];
       if (u.role === "owner") {
-        const days = [...new Set([..._evDays, ..._evRev.map(r => r.date)])].sort();
+        const _evExp = (state.overheads || []).filter(o => notTest(o) && o.event_date && o.event_date.slice(0, 7) >= monthFrom && o.event_date.slice(0, 7) <= monthTo);
+        const expOn = (d) => _evExp.filter(o => o.event_date === d).reduce((a, o) => a + (Number(o.amount) || 0), 0);
+        const days = [...new Set([..._evDays, ..._evRev.map(r => r.date), ..._evExp.map(o => o.event_date)])].sort();
         if (days.length) {
           const total = _evRev.reduce((a, r) => a + (Number(r.amount) || 0), 0);
           const rows = days.map(d => {
             const rev = _evRev.filter(r => r.date === d);
-            const title = _evEntries.filter(e => e.date === d).map(e => e.title).filter(Boolean).join(", ") || rev.map(r => r.title).filter(Boolean).join(", ");
+            const exp = _evExp.filter(o => o.event_date === d);
+            const title = _evEntries.filter(e => e.date === d).map(e => e.title).filter(Boolean).join(", ") || rev.map(r => r.title).filter(Boolean).join(", ") || [...new Set(exp.map(o => o.event_name))].join(", ");
             return el("tr", {}, [
               el("td", {}, d),
               el("td", {}, title || "—"),
               el("td", { class: "num" }, rev.length ? money(rev.reduce((a, r) => a + (Number(r.amount) || 0), 0)) : "—"),
+              el("td", { class: "num" }, exp.length ? money(expOn(d)) : "—"),
               el("td", { class: "muted small" }, rev.map(r => r.by_name).filter(Boolean).join(", ")),
             ]);
           });
           diag.appendChild(el("div", { class: "card", style: { marginTop: "8px" } }, [
             el("div", { style: { fontWeight: "700" } }, T("💰 Event revenue by day (owner only)", "💰 إيراد الفعاليات يوم بيوم (المالك فقط)")),
-            el("div", { class: "muted small" }, T("Added by hand on the Weekly Schedule. Not in Counterpoint, not part of Total revenue.", "مضاف يدوياً من الجدول الأسبوعي. غير موجود في Counterpoint وليس ضمن إجمالي الإيراد.")),
+            el("div", { class: "muted small" }, T("Revenue: added by hand on the Weekly Schedule (not in Counterpoint, not part of Total revenue). Expenses: overheads tagged to the event — still counted in the branch they were logged under.", "الإيراد: مضاف يدوياً من الجدول الأسبوعي (غير موجود في Counterpoint وليس ضمن إجمالي الإيراد). المصروفات: المصاريف المربوطة بالفعالية — وتظل محسوبة على الفرع المسجلة عليه.")),
             el("table", {}, [
-              el("thead", {}, el("tr", {}, [el("th", {}, T("Date","التاريخ")), el("th", {}, T("Event","الفعالية")), el("th", { class: "num" }, T("Revenue","الإيراد")), el("th", {}, T("By","بواسطة"))])),
-              el("tbody", {}, [...rows, el("tr", {}, [el("td", { style: { fontWeight: "700" } }, T("Total","الإجمالي")), el("td", {}, ""), el("td", { class: "num", style: { fontWeight: "700" } }, money(total)), el("td", {}, "")])]),
+              el("thead", {}, el("tr", {}, [el("th", {}, T("Date","التاريخ")), el("th", {}, T("Event","الفعالية")), el("th", { class: "num" }, T("Revenue","الإيراد")), el("th", { class: "num" }, T("Expenses","المصروفات")), el("th", {}, T("By","بواسطة"))])),
+              el("tbody", {}, [...rows, el("tr", {}, [el("td", { style: { fontWeight: "700" } }, T("Total","الإجمالي")), el("td", {}, ""), el("td", { class: "num", style: { fontWeight: "700" } }, money(total)), el("td", { class: "num", style: { fontWeight: "700" } }, money(_evExp.reduce((a, o) => a + (Number(o.amount) || 0), 0))), el("td", {}, "")])]),
             ]),
           ]));
         }
@@ -26776,6 +26843,7 @@ routes.app_guide = function (u) {
         "Each month, tick a bill as <strong>paid</strong> and enter the actual amount and date. This creates a record for that month only — editing the preset amount affects the current and future months, but never rewrites a past month's history.",
         "One-off costs (marketing, sponsorships, uniforms, maintenance, pest control, miscellaneous) are logged manually with <strong>➕</strong> whenever they happen, instead of monthly. Anything that adds to <strong>stock</strong> goes in Record Purchase instead — not here.",
         "<strong>Both branches:</strong> for a shared cost, pick <strong>🔀 Both branches</strong>, enter one total and OX's share % — it saves as two linked entries, one per branch, so each branch's P&L carries its part. Deleting one removes both.",
+        "<strong>For an event?</strong> When logging a one-off cost you can pick the event it belongs to, or tap <strong>🎪</strong> on an entry already logged. The Dashboard's Events tab then shows each event day's expenses next to its revenue. It is a label only: the cost stays in the branch you chose.",
         "<strong>Paid from:</strong> choose Petty cash, Owner's bank, or Credit card and the app writes the matching drawdown automatically (petty-cash expense or bank-ledger entry). Leave it on <em>not tracked</em> if the cash movement is recorded elsewhere. The overhead line is always the expense in the P&L — the payment record is not double-counted.",
         "The page totals paid vs unpaid per branch — this total feeds directly into the Dashboard's profit calculation for that month.",
       ],
@@ -26784,6 +26852,7 @@ routes.app_guide = function (u) {
         "كل شهر، حدد الفاتورة كـ <strong>مدفوعة</strong> وأدخل المبلغ الفعلي والتاريخ. هذا يُنشئ سجلاً لذلك الشهر فقط — تعديل المبلغ المبدئي يؤثر على الشهر الحالي والمقبل فقط، ولا يغيّر تاريخ الأشهر السابقة أبداً.",
         "التكاليف لمرة واحدة (تسويق، رعاية، يونيفورم، صيانة، مكافحة حشرات، متفرقات) تُسجَّل يدوياً بزر <strong>➕</strong> عند حدوثها. أي شيء يُضاف إلى <strong>المخزون</strong> يُسجَّل في تسجيل مشترى وليس هنا.",
         "<strong>الفرعان معاً:</strong> للتكلفة المشتركة اختر <strong>🔀 الفرعان معاً</strong>، أدخل إجمالياً واحداً ونسبة OX — يُحفظ كقيدين مرتبطين، واحد لكل فرع، فيتحمّل كل فرع نصيبه. حذف أحدهما يحذف كليهما.",
+        "<strong>لفعالية معينة؟</strong> عند تسجيل مصروف لمرة واحدة يمكنك اختيار الفعالية التي يخصها، أو الضغط على <strong>🎪</strong> بجانب قيد مسجّل. يعرض تبويب الفعاليات في لوحة التقارير مصروفات كل يوم فعالية بجانب إيراده. هو وسم فقط: التكلفة تظل على الفرع الذي اخترته.",
         "<strong>مدفوع من:</strong> اختر النثرية أو بنك المالك أو بطاقة الائتمان فيسجّل التطبيق الخصم المقابل تلقائياً (مصروف نثرية أو قيد بنكي). اتركه على <em>غير متتبَّع</em> إذا كانت حركة الكاش مسجلة في مكان آخر. قيد المصروف الثابت هو دائماً المصروف في الأرباح والخسائر — سجل الدفع لا يُحتسب مرتين.",
         "الصفحة تجمع المدفوع مقابل غير المدفوع لكل فرع — هذا الإجمالي يُستخدم مباشرةً في حساب الربح على لوحة التقارير لذلك الشهر.",
       ],
