@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261213-701 -->
+<!-- CB_BUILD:20261213-721 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261213-701";
+  var BUILD = "20261213-721";
   (function() {
     function checkFresh() {
       try {
@@ -5899,6 +5899,45 @@ function overheadEventBtn(o, redraw) {
       },
     });
   } }, "🎪");
+}
+
+// Every past one-off expense (all months, all branches) with the 🎪 button, so old entries can be
+// linked to an event too. Recurring bills are left out.
+let _ovEvHistOpen = false, _ovEvHistUntagged = false;
+function overheadEventHistoryCard(visible, redraw) {
+  const box = el("details", { class: "card", style: { marginTop: "12px" } });
+  box.open = _ovEvHistOpen;
+  box.appendChild(el("summary", { style: { cursor: "pointer", fontWeight: "700" } }, T("🎪 Link older expenses to events","🎪 ربط المصروفات القديمة بالفعاليات")));
+  const body = el("div", {});
+  box.appendChild(body);
+  const fill = () => {
+    body.innerHTML = "";
+    const only = el("input", { type: "checkbox", style: { width: "16px", height: "16px" } });
+    only.checked = _ovEvHistUntagged;
+    only.addEventListener("change", () => { _ovEvHistUntagged = only.checked; fill(); });
+    body.appendChild(el("label", { style: { display: "flex", alignItems: "center", gap: "6px", margin: "8px 0" } }, [only, T("Only ones without an event","غير المربوطة بفعالية فقط")]));
+    const dayOf = (o) => o.date || o.paid_on || String(o.at || "").slice(0, 10);
+    const rows = (state.overheads || [])
+      .filter(o => notTest(o) && !isRecurringOverheadCat(o.category) && visible(o) && !(_ovEvHistUntagged && o.event_name))
+      .sort((a, b) => dayOf(b).localeCompare(dayOf(a)));
+    if (!rows.length) body.appendChild(el("div", { class: "muted small" }, T("Nothing to show.","لا يوجد شيء.")));
+    let month = "";
+    for (const o of rows) {
+      const m = dayOf(o).slice(0, 7);
+      if (m !== month) { month = m; body.appendChild(el("div", { class: "muted small", style: { fontWeight: "700", marginTop: "10px" } }, m)); }
+      body.appendChild(el("div", { style: { display: "flex", alignItems: "center", gap: "6px", fontSize: "12px", marginTop: "6px" } }, [
+        el("div", { style: { flex: "1" } }, [
+          `${overheadCatLabel(o.category)}${o.label ? " — " + o.label : ""}`,
+          el("div", { class: "muted small", style: { fontSize: "11px" } }, [dayOf(o), branchLabel(o.branch), o.note, overheadEventNote(o)].filter(Boolean).join(" · ")),
+        ]),
+        el("div", { style: { fontWeight: "700" } }, money(o.amount)),
+        overheadEventBtn(o, redraw),
+      ]));
+    }
+  };
+  box.addEventListener("toggle", () => { _ovEvHistOpen = box.open; if (box.open) fill(); });
+  if (box.open) fill();
+  return box;
 }
 
 // ✎ button for an overhead row: pick a new "paid from" and re-post the ledger rows.
@@ -14743,6 +14782,7 @@ routes.overheads = function (u) {
   wrap.appendChild(secLoan);
   wrap.appendChild(secTotals);
   draw();
+  wrap.appendChild(overheadEventHistoryCard(() => true, () => render()));
   wrap.appendChild(btnBack());
 
   function draw() {
@@ -15467,6 +15507,9 @@ routes.overhead_log_new = function (u) {
   wrap.appendChild(el("div", { class: "muted small", style: { marginTop: "8px" } },
     T("Made a mistake? Ask the owner, or fix it in Data Management.",
       "غلط في إدخال؟ كلّم المالك، أو صحّحه من إدارة البيانات.")));
+
+  if (u.role === "owner" || u.role === "head_barista")
+    wrap.appendChild(overheadEventHistoryCard(o => u.role === "owner" || myBranches.includes(o.branch) || o.branch === "events", () => render()));
 
   // ── Maintenance & pest-control schedule ──
   wrap.appendChild(el("div", { style: { marginTop: "18px", marginBottom: "4px", fontWeight: "700", fontSize: "13px", textTransform: "uppercase", letterSpacing: "1px", color: "var(--ink-dim)" } },
@@ -26843,7 +26886,7 @@ routes.app_guide = function (u) {
         "Each month, tick a bill as <strong>paid</strong> and enter the actual amount and date. This creates a record for that month only — editing the preset amount affects the current and future months, but never rewrites a past month's history.",
         "One-off costs (marketing, sponsorships, uniforms, maintenance, pest control, miscellaneous) are logged manually with <strong>➕</strong> whenever they happen, instead of monthly. Anything that adds to <strong>stock</strong> goes in Record Purchase instead — not here.",
         "<strong>Both branches:</strong> for a shared cost, pick <strong>🔀 Both branches</strong>, enter one total and OX's share % — it saves as two linked entries, one per branch, so each branch's P&L carries its part. Deleting one removes both.",
-        "<strong>For an event?</strong> When logging a one-off cost you can pick the event it belongs to, or tap <strong>🎪</strong> on an entry already logged. The Dashboard's Events tab then shows each event day's expenses next to its revenue. It is a label only: the cost stays in the branch you chose.",
+        "<strong>For an event?</strong> When logging a one-off cost you can pick the event it belongs to, or tap <strong>🎪</strong> on an entry already logged. The Dashboard's Events tab then shows each event day's expenses next to its revenue. It is a label only: the cost stays in the branch you chose. For older entries, open <strong>🎪 Link older expenses to events</strong> at the bottom of the screen: every past one-off expense is listed, month by month.",
         "<strong>Paid from:</strong> choose Petty cash, Owner's bank, or Credit card and the app writes the matching drawdown automatically (petty-cash expense or bank-ledger entry). Leave it on <em>not tracked</em> if the cash movement is recorded elsewhere. The overhead line is always the expense in the P&L — the payment record is not double-counted.",
         "The page totals paid vs unpaid per branch — this total feeds directly into the Dashboard's profit calculation for that month.",
       ],
@@ -26852,7 +26895,7 @@ routes.app_guide = function (u) {
         "كل شهر، حدد الفاتورة كـ <strong>مدفوعة</strong> وأدخل المبلغ الفعلي والتاريخ. هذا يُنشئ سجلاً لذلك الشهر فقط — تعديل المبلغ المبدئي يؤثر على الشهر الحالي والمقبل فقط، ولا يغيّر تاريخ الأشهر السابقة أبداً.",
         "التكاليف لمرة واحدة (تسويق، رعاية، يونيفورم، صيانة، مكافحة حشرات، متفرقات) تُسجَّل يدوياً بزر <strong>➕</strong> عند حدوثها. أي شيء يُضاف إلى <strong>المخزون</strong> يُسجَّل في تسجيل مشترى وليس هنا.",
         "<strong>الفرعان معاً:</strong> للتكلفة المشتركة اختر <strong>🔀 الفرعان معاً</strong>، أدخل إجمالياً واحداً ونسبة OX — يُحفظ كقيدين مرتبطين، واحد لكل فرع، فيتحمّل كل فرع نصيبه. حذف أحدهما يحذف كليهما.",
-        "<strong>لفعالية معينة؟</strong> عند تسجيل مصروف لمرة واحدة يمكنك اختيار الفعالية التي يخصها، أو الضغط على <strong>🎪</strong> بجانب قيد مسجّل. يعرض تبويب الفعاليات في لوحة التقارير مصروفات كل يوم فعالية بجانب إيراده. هو وسم فقط: التكلفة تظل على الفرع الذي اخترته.",
+        "<strong>لفعالية معينة؟</strong> عند تسجيل مصروف لمرة واحدة يمكنك اختيار الفعالية التي يخصها، أو الضغط على <strong>🎪</strong> بجانب قيد مسجّل. يعرض تبويب الفعاليات في لوحة التقارير مصروفات كل يوم فعالية بجانب إيراده. هو وسم فقط: التكلفة تظل على الفرع الذي اخترته. للقيود القديمة افتح <strong>🎪 ربط المصروفات القديمة بالفعاليات</strong> أسفل الشاشة: تظهر كل المصروفات لمرة واحدة السابقة شهراً بشهر.",
         "<strong>مدفوع من:</strong> اختر النثرية أو بنك المالك أو بطاقة الائتمان فيسجّل التطبيق الخصم المقابل تلقائياً (مصروف نثرية أو قيد بنكي). اتركه على <em>غير متتبَّع</em> إذا كانت حركة الكاش مسجلة في مكان آخر. قيد المصروف الثابت هو دائماً المصروف في الأرباح والخسائر — سجل الدفع لا يُحتسب مرتين.",
         "الصفحة تجمع المدفوع مقابل غير المدفوع لكل فرع — هذا الإجمالي يُستخدم مباشرةً في حساب الربح على لوحة التقارير لذلك الشهر.",
       ],
