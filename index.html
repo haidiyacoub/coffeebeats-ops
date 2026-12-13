@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261213-742 -->
+<!-- CB_BUILD:20261213-985 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,30 +396,41 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261213-742";
+  var BUILD = "20261213-985";
   (function() {
-    function checkFresh() {
+    // onLatest (optional) runs when this copy IS the newest one on the server.
+    function checkFresh(onLatest) {
       try {
         fetch(location.pathname + "?_cb=" + Date.now(), { cache: "reload" })
           .then(function(r) { return r.ok ? r.text() : null; })
           .then(function(html) {
             if (!html) return;
             var m = html.match(/CB_BUILD:([0-9A-Za-z._-]+)/);
-            if (!m || m[1] === BUILD) return;
+            if (!m) return;
+            if (m[1] === BUILD) { if (typeof onLatest === "function") onLatest(); return; }
             var now = Date.now();
             var last = 0;
             try { last = +(localStorage.getItem("cb_build_reload_at") || 0); } catch (e) {}
             if (now - last < 60000) return; // already reloaded in the last minute
             try { localStorage.setItem("cb_build_reload_at", String(now)); } catch (e) {}
-            location.reload();
+            // Warn, give unsynced edits time to upload (60 s at most), then reload.
+            try { if (typeof toast === "function") toast("New version — the app restarts in a few seconds · تحديث جديد، سيُعاد تشغيل التطبيق"); } catch (e) {}
+            var until = now + 60000;
+            (function go() {
+              var busy = false;
+              try { busy = typeof hasPending === "function" && hasPending(); } catch (e) {}
+              if (busy && Date.now() < until) return setTimeout(go, 2000);
+              location.reload();
+            })();
           })
           .catch(function() {});
       } catch (e) {}
     }
+    window.cbCheckFresh = checkFresh;
     // Check on first load and every time the app is brought back to the
     // foreground (how people actually "reopen" an installed PWA).
     if (document.readyState === "complete") checkFresh();
-    else window.addEventListener("load", checkFresh);
+    else window.addEventListener("load", function() { checkFresh(); });
     document.addEventListener("visibilitychange", function() {
       if (document.visibilityState === "visible") checkFresh();
     });
@@ -1539,6 +1550,14 @@ function migrateState(s) {
   // An earlier build wrote an opening 5,000 row here by mistake — drop it.
   s.maadi_cash_log = s.maadi_cash_log.filter(m => m.id !== "maadi_cash_open_20261026");
   s.overheads     = s.overheads     || [];
+  // One-time (2026-12-13): owner unlinked the 2 Dec electricity bill from CB - Bazar Baladi but the link stayed.
+  // Skipped if the record was edited after that attempt, so a later deliberate re-tag is kept.
+  s.overheads.forEach(o => {
+    if (o && o.id === "45607333-fa88-44aa-bfca-bf52dbd8afd8" && o.event_date === "2026-12-11"
+        && String(o.last_edited_at || "") <= "2026-12-13T15:42:44.862Z") {
+      o.event_date = ""; o.event_name = ""; o.last_edited_at = "2026-12-13T15:42:45.000Z";
+    }
+  });
   s.overhead_presets        = s.overhead_presets        || {}; // category → default amount
   s.overhead_monthly_amts   = s.overhead_monthly_amts   || {}; // branch|category|month → amount override
   s.overhead_preset_history = s.overhead_preset_history || {}; // pk → [{from_month, amount}]
@@ -3638,6 +3657,10 @@ async function pullFromFirestore() {
     settleDoubleShiftOT();
     state.settings = { ...remote.settings, ...settingsBak };
     state.settings.last_pull = now();
+    // Baseline as of now, before the awaits below, in case the user edits something during them.
+    const _seqPulled = _localEditSeq;
+    const _preSig = {};
+    for (const [chunk, keys] of Object.entries(STATE_CHUNKS)) _preSig[chunk] = JSON.stringify(_chunkDoc(chunk, keys));
     // Load staff directory from staff_public (single source of truth for users)
     await staffDir.load();
     // Remap any legacy UUIDs in HR/KPI records to Firebase UIDs
@@ -3651,7 +3674,10 @@ async function pullFromFirestore() {
     LocalCache.set(state);
     // Snapshot every chunk and shard array so the first doSync after a pull only
     // writes things that were actually changed locally — not all 14+ docs.
-    for (const [chunk, keys] of Object.entries(STATE_CHUNKS)) _snapshotChunk(chunk, keys);
+    // If something was edited during the await, snapshotting the current state would mark that edit
+    // as already saved and it would never upload — use the baseline taken before it.
+    const _editedMidPull = _localEditSeq !== _seqPulled;
+    for (const [chunk, keys] of Object.entries(STATE_CHUNKS)) _snapshotChunk(chunk, keys, _editedMidPull ? _preSig[chunk] : undefined);
     for (const key of ["sales","order_items","orders","shift_closes","cleaning_logs","signin_stamps","snapshots"]) _snapshotShard(key);
     _firstSync = false;
     _pulledThisSession = true;
@@ -3833,7 +3859,23 @@ async function _pulsePoll(reason) {
   if (_pulseSeen === null) { _pulseSeen = sig; return; }   // first read failed earlier — baseline now
   await _pulseCheck(sig, reason);
 }
+// Forced update: state/app_version holds the newest build any live device has seen. A device that reads a different
+// value checks the server: older copy → it reloads itself; newest copy → it publishes its build, which makes every
+// other open app do the same check. Only the live site publishes (never localhost).
+let _appVerUnsub = null;
+function startAppVersionWatcher() {
+  if (_appVerUnsub || location.hostname !== "ops.coffeebeats.art") return;
+  try {
+    const ref = db.collection("state").doc("app_version");
+    _appVerUnsub = ref.onSnapshot(snap => {
+      if (snap.metadata && (snap.metadata.hasPendingWrites || snap.metadata.fromCache)) return;
+      if (snap.exists && snap.data().build === BUILD) return;
+      window.cbCheckFresh(() => ref.set({ build: BUILD, at: new Date().toISOString() }).catch(e => console.warn("[update] publish failed", e)));
+    }, err => { console.warn("[update] version listener error", err); _appVerUnsub = null; });
+  } catch (e) { console.warn("[update] could not start version listener", e); }
+}
 function startSyncPulseWatcher() {
+  startAppVersionWatcher();
   if (!_pulseTimer) {
     _pulseTimer = setInterval(() => { if (document.visibilityState !== "hidden") _pulsePoll("periodic check"); }, 30_000);
     document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") _pulsePoll("app visible"); });
@@ -4512,6 +4554,7 @@ async function cpPushPurchases() {
     await cbSyrupRenames(u);
     await cbCoffeeType4(u);
     await cbCoffeeRitualNames(u);
+    await cbMergeDuplicates(u);
     const tok = await firebase.auth().currentUser.getIdToken();
     const send = async (sku, loc, delta, key) => {
       const res = await fetch(COUNTERPOINT_WORKER + "/push", { method: "POST",
@@ -4568,7 +4611,8 @@ function cbStockSetpoints(u) {
   state.stock_setpoints_done = state.stock_setpoints_done || {};
   let changed = false;
   for (const sp of CB_STOCK_SETPOINTS) {
-    if (state.stock_setpoints_done[sp.key]) continue;
+    // A device that hasn't received the "done" flag yet must not add the same correction again.
+    if (state.stock_setpoints_done[sp.key] || !_pulledThisSession || (state.stock_adjustments || []).some(a => a.note === sp.note)) continue;
     const it = state.items.find(x => x.cp_sku === sp.cp_sku && x.active !== false);
     if (!it) continue;
     const cur = Math.round((computeStock(sp.branch)[it.id] || 0) * 100) / 100;
@@ -4582,6 +4626,47 @@ function cbStockSetpoints(u) {
     changed = true;
   }
   if (changed) saveState();
+}
+
+// Haïdi, 2026-12-13: merge duplicate names and use one name in ops and Counterpoint (suppliers left as they are).
+// Once, on an owner session after the pull. The kept menu row / item is the one with the history (sales, purchases,
+// counts); the extra copy is removed (menu) or deactivated with merged_into (items, so old records still resolve).
+const CB_MERGE_DUPS_KEY = "merge_duplicate_names_20261213";
+async function cbMergeDuplicates(u) {
+  if (!u || u.role !== "owner" || !_pulledThisSession) return;
+  state.stock_setpoints_done = state.stock_setpoints_done || {};
+  if (state.stock_setpoints_done[CB_MERGE_DUPS_KEY]) return;
+  const TS = new Date().toISOString();
+  const menu = state.menu || [], has = id => menu.some(m => m.id === id);
+  // [extra row, kept row]: Belhana (hot), and the old Foodics name of the Blended Salted Caramel Matcha Latte.
+  const drop = [["menu_3620ff", "menu_0131"], ["menu_93d912", "menu_0055"]].filter(([d, k]) => has(d) && has(k)).map(([d]) => d);
+  if (drop.length) {
+    try {
+      const FV = firebase.firestore.FieldValue;
+      await db.collection("state").doc("removed_items").set({ menu_ids: FV.arrayUnion(...drop) }, { merge: true });
+      await db.collection("state").doc("menu_lock").set({ rows: Object.fromEntries(drop.map(id => [id, FV.delete()])) }, { merge: true });
+    } catch (e) { console.warn("cbMergeDuplicates: menu lock failed — will retry next session", e); return; }
+    state.menu = menu.filter(m => !drop.includes(m.id));
+  }
+  const water = (state.menu || []).find(m => m.id === "menu_0081" && m.name === "Water");
+  if (water) Object.assign(water, { name: "Small Water Bottle", last_edited_at: TS });
+  const item = id => (state.items || []).find(i => i.id === id);
+  for (const [d, k] of [["inv_0079", "inv_0086"], ["inv_0080", "inv_0087"]]) {
+    const dup = item(d), keep = item(k);
+    if (dup && keep && dup.active !== false && keep.active !== false && dup.name === keep.name)
+      Object.assign(dup, { active: false, merged_into: keep.id, last_edited_at: TS });
+  }
+  const lid = (state.items || []).find(i => i.cp_sku === "ING-LIDS-8OZ" && i.name === "Lids 8oz");
+  if (lid) Object.assign(lid, { name: "Paper Lid 8/12oz", last_edited_at: TS });
+  // Handbook recipe cards saved twice with identical content: keep the newest copy.
+  const sig = r => { const { id, last_edited_at, ...rest } = r; return JSON.stringify(Object.keys(rest).sort().map(k => [k, rest[k]])); };
+  const seen = new Set(), gone = [];
+  [...(state.handbook_recipes || [])].sort((a, b) => String(b.last_edited_at || "").localeCompare(String(a.last_edited_at || "")))
+    .forEach(r => { const s = sig(r); if (seen.has(s)) gone.push(r.id); else seen.add(s); });
+  if (gone.length) { recordDeletion(...gone); state.handbook_recipes = state.handbook_recipes.filter(r => !gone.includes(r.id)); }
+  state.stock_setpoints_done[CB_MERGE_DUPS_KEY] = TS;
+  saveState();
+  console.log("[cbMergeDuplicates] done", { menu: drop, recipes: gone.length });
 }
 
 // Haïdi, 2026-12-01: every coffee is from Ritual and its item name carries the Ritual name, in ops and Counterpoint
@@ -5448,6 +5533,11 @@ function runEngineAlertScan() {
       !e.dismissed && e.type === a.type && e.item_id === a.item_id && e.branch === a.branch
     );
     if (existing) {
+      // Re-stamp only when something changed (or once a day). Re-stamping every scan made each
+      // device push all alerts, which made the others pull, re-scan and push again, forever.
+      const sorted = (v) => JSON.stringify(v ?? null, (k, x) => _isPlainObj(x) ? Object.fromEntries(Object.entries(x).sort()) : x);
+      if (String(existing.fired_at || "").slice(0, 10) === String(a.fired_at || "").slice(0, 10)
+          && existing.item_name === a.item_name && sorted(existing.detail) === sorted(a.detail)) continue;
       existing.fired_at = a.fired_at;
       existing.detail = a.detail;
       existing.item_name = a.item_name;
@@ -5880,6 +5970,35 @@ function overheadEventFromValue(v) {
 function overheadEventField(o) {
   return { key: "event", label: T("For an event? (optional)","لفعالية معينة؟ (اختياري)"), type: "select",
     options: overheadEventOptions(o), value: o && o.event_name ? `${o.event_date}|${o.event_name}` : "" };
+}
+// ---- Duplicate guard (all entry forms) ----------------------------------------------------------
+// Returns true — and warns on screen — when a live record already matches, so the caller must not save.
+const _dk = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+function dupWarn(hit) {
+  const who = hit && (hit.by_name || hit.created_by_name || hit.requested_by_name || hit.author_name);
+  const at = hit && (hit.at || hit.created_at || hit.requested_at);
+  const info = [who, at ? new Date(at).toLocaleString("en-GB", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }) : ""].filter(Boolean).join(" · ");
+  alert(T(`⛔ Duplicate — NOT saved.\n\nThis is already entered${info ? " (" + info + ")" : ""}.`,
+    `⛔ مكرر — لم يتم الحفظ.\n\nهذا مسجّل بالفعل${info ? " (" + info + ")" : ""}.`));
+}
+function dupBlock(list, match) {
+  const dead = _tombstoneSet();
+  const hit = (list || []).find(r => r && notTest(r) && !r.deleted && !r.voided_at && !dead.has(r.id) && match(r));
+  if (!hit) return false;
+  dupWarn(hit);
+  return true;
+}
+// Money rows are compared per entry: the two halves of a "Both branches" split count as their total.
+function dupBlockGrouped(list, groupKey, amountKey, amount, match) {
+  const dead = _tombstoneSet(), groups = new Map();
+  (list || []).filter(r => r && notTest(r) && !dead.has(r.id) && match(r)).forEach(r => {
+    const k = r[groupKey] || r.id, g = groups.get(k) || { sum: 0, r };
+    g.sum += Number(r[amountKey]) || 0; groups.set(k, g);
+  });
+  const hit = [...groups.values()].find(g => Math.round(g.sum * 100) === Math.round(Number(amount) * 100));
+  if (!hit) return false;
+  dupWarn(hit.r);
+  return true;
 }
 function overheadEventNote(o) { return o && o.event_name ? `🎪 ${o.event_name} · ${o.event_date}` : ""; }
 // 🎪 button: tag (or untag) an expense that is already logged; a "Both branches" split is tagged as one.
@@ -7223,6 +7342,7 @@ routes.waste_new = function (u) {
     el("button", {
       class: "btn secondary",
       onClick: () => {
+        if (dupBlock(state.waste, x => x.branch === branch && !x.inv_item_id && String(x.at || "").slice(0, 10) === now().slice(0, 10))) return;
         const s = stamp();
         state.waste.push({
           id: uuid(), at: s.at, by: s.by, by_name: s.by_name, device: s.device,
@@ -7335,6 +7455,8 @@ routes.waste_new = function (u) {
     }
     const s = stamp();
     const photoUrls = wastePhotoField.getCloudUrls().filter(Boolean);
+    if (dupBlock(state.waste, x => x.branch === branch && x.inv_item_id === itemId && Number(x.qty_canonical) === Number(qty) && x.reason === reason
+        && Date.now() - Date.parse(x.at || 0) < 5 * 60 * 1000)) return;
     state.waste.push({
       id: uuid(), at: s.at, by: s.by, by_name: s.by_name, device: s.device,
       branch,
@@ -7529,6 +7651,8 @@ routes.event_consumption = function (u) {
     if (!out.length) return toast(T("Add at least one item","أضف صنفاً واحداً على الأقل"), "error");
     const s = stamp();
     state.event_consumption = state.event_consumption || [];
+    const sig = (ls) => JSON.stringify((ls || []).map(l => [l.inv_item_id, Number(l.qty_canonical)]).sort());
+    if (dupBlock(state.event_consumption, r => r.branch === branch && r.event_date === (evDate || today) && _dk(r.event_name) === _dk(name) && sig(r.lines) === sig(out))) return;
     state.event_consumption.push(Object.assign({ id: uuid(), at: s.at, by: s.by, by_name: s.by_name, device: s.device, last_edited_at: s.at,
       branch, event_name: name, event_date: evDate || today, note: (evNote || "").trim(), lines: out }, isTestMode() ? { is_test: true } : {}));
     saveState();
@@ -8164,6 +8288,8 @@ routes.shift_close_new = function (u) {
         discountPhotoIds.push(pid);
       }
       const photoId = discountPhotoIds[0] || null;
+      const money5 = (o) => [o.cash, o.cc, o.instapay, o.talabat_credit, o.talabat_cash].map(v => Number(v) || 0).join("|");
+      if (dupBlock(state.shift_closes, x => x.branch === branch && x.date === date && money5(x) === money5({ cash, cc, instapay, talabat_credit, talabat_cash }))) return;
       state.shift_closes.push({
         id: uuid(), at: s.at, by: s.by, by_name: s.by_name, device: s.device,
         branch, date,
@@ -8620,6 +8746,8 @@ routes.snapshot_new = function (u) {
     for (const [k, v] of Object.entries(byKey)) {
       const [br, id] = k.split("|"); entries.push({ branch: br, item_id: id, qty: v });
     }
+    const counts = (es) => JSON.stringify((es || []).filter(e => e.branch === branch).map(e => [e.item_id, Number(e.qty)]).sort());
+    if (dupBlock(latest ? [latest] : [], x => x.as_of === asOf && x.branch === branch && counts(x.entries) === counts(entries))) return;
     const snapId = uuid();
     state.snapshots.push({
       id: snapId, as_of: asOf, branch, created_at: s.at, created_by: s.by, created_by_name: s.by_name, device: s.device,
@@ -9332,9 +9460,16 @@ routes.supplier_list = function (u) {
       const contactIn = el("input", { type: "text", placeholder: "Phone / email",               value: s.contact || "", style: { marginBottom: "6px" } });
       const notesIn   = el("input", { type: "text", placeholder: "Notes (min order, delivery…)", value: s.notes   || "" });
 
+      nameIn.addEventListener("change", () => {
+        if (_dk(nameIn.value) && state.suppliers[selectedItemId].some((x, i) => i !== idx && _dk(x.name) === _dk(nameIn.value))) {
+          nameIn.value = state.suppliers[selectedItemId][idx].name || "";
+          alert(T("⛔ Duplicate — NOT saved.\n\nThis supplier is already listed for this item.", "⛔ مكرر — لم يتم الحفظ.\n\nالمورّد مضاف بالفعل لهذا الصنف."));
+        }
+      });
       [nameIn, contactIn, notesIn].forEach(inp => {
         inp.addEventListener("input", () => {
-          state.suppliers[selectedItemId][idx].name    = nameIn.value.trim();
+          const taken = _dk(nameIn.value) && state.suppliers[selectedItemId].some((x, i) => i !== idx && _dk(x.name) === _dk(nameIn.value));
+          if (!taken) state.suppliers[selectedItemId][idx].name = nameIn.value.trim();
           state.suppliers[selectedItemId][idx].contact = contactIn.value.trim();
           state.suppliers[selectedItemId][idx].notes   = notesIn.value.trim();
           saveState();
@@ -9417,7 +9552,7 @@ routes.supplier_list = function (u) {
       let assigned = 0, skipped = 0;
       selectedItems.forEach(it => {
         if (!state.suppliers[it.id]) state.suppliers[it.id] = [];
-        const alreadyHas = skipCb.checked &&
+        const alreadyHas =
           state.suppliers[it.id].some(s => s.name.toLowerCase() === name.toLowerCase());
         if (alreadyHas) { skipped++; return; }
         state.suppliers[it.id].push({ id: uuid(), name, contact, notes });
@@ -9501,6 +9636,7 @@ const FOODICS_MENU_ALIAS = {
   "cold cuts croissant": "Mini Sandwich Tuna",    // Haïdi: this is actually the sandwich (L)
   "cake slice": "Cookie",                         // Haïdi: this is actually a cookie
   "cookies": "Cookie",                            // Foodics "COOKIES" (sk-0204) = the one cookie we sell (Counterpoint sk-0252)
+  "salted caramel matcha blended": "Blended Salted Caramel Matcha Latte",  // old name, row merged 2026-12-13
   "water": "Small Water Bottle",                  // Foodics "Water" = Counterpoint "Small Water Bottle" (sk-0196); menu row renamed 2026-11-30
   "halo sea salt chips": "Halo Green Peas Chips", // same chips; Counterpoint name kept
   "salted caramel sauce": "Extra Salted Caramel Syrup",        // renamed sauce → syrup 2026-11-30
@@ -9877,6 +10013,7 @@ routes.items_list = function (u) {
           const nextNum = (nums.length ? Math.max(...nums) : 0) + 1;
           const id = "inv_" + String(nextNum).padStart(4, "0");
           state.items = state.items || [];
+          if (dupBlock(state.items, i => i.active !== false && _dk(i.name) === _dk(v.name))) return;
           state.items.push({ id, name: v.name.trim(), unit: v.unit, category: v.category, active: true });
           saveState();
           toast(`Added ${v.name.trim()}`);
@@ -10513,6 +10650,8 @@ routes.purchase_new = function (u) {
       }
     }
 
+    if (dupBlockGrouped(state.purchases, "split_group", "total", total, p => p.date === date && _dk(p.supplier) === _dk(supplier)
+        && (branch === "both" ? !!p.split_group : !p.split_group && p.branch === branch))) return;
     if (branch === "both") {
       // Split the shared cost into two linked purchases whose totals sum exactly.
       const zPct = Math.min(100, Math.max(0, Number(splitZawyaPct) || 0));
@@ -11470,6 +11609,7 @@ routes.petty_cash = function (u) {
       onSubmit: (vals) => {
         const amt = Number(vals.amount) || 0;
         if (amt <= 0) return toast("Enter a positive amount", "error");
+        if (dupBlock(state.petty_cash, x => x.type === "topup" && x.branch === branch && x.date === vals.date && Number(x.amount) === amt)) return;
         const topup = pushEntry(branch, "topup", amt, vals.note, vals.date);
         const s = stamp();
         if (vals.funded_from === "owner_personal") {
@@ -12266,6 +12406,8 @@ routes.salaries = function (u) {
           paid_from: vals.paid_from || "",
           note: vals.note || "", by: s.by, by_name: s.by_name, at: s.at,
         };
+        // Two real advances of one amount on one date happen: a different note saves the second.
+        if (dupBlock(state.salary_loans, x => x.user_id === loan.user_id && x.date === loan.date && Number(x.amount) === loan.amount && _dk(x.note) === _dk(loan.note))) return;
         state.salary_loans.push(loan);
         if (vals.paid_from === "owner_personal") {
           recordPersonalPayment({ amount: amt, date: vals.date, source: "loan", ref: loan.id, label: `Loan advance — ${person.name}` }, s);
@@ -12304,6 +12446,7 @@ routes.salaries = function (u) {
         const sal = getSalaryForMonth(person.id, vals.month || (vals.date||"").slice(0,7) || monthInput.value);
         const quarterDay = Math.round((sal / 30 / 4) * 100) / 100;
         const amount = Math.round(quarterDay * days * 100) / 100;
+        if (dupBlock(state.sick_leave_deductions, x => x.user_id === person.id && x.date === vals.date)) return;
         const s = stamp();
         state.sick_leave_deductions = state.sick_leave_deductions || [];
         state.sick_leave_deductions.push({
@@ -12343,6 +12486,7 @@ routes.salaries = function (u) {
         const hrRate = sal > 0 ? sal / 30 / 8 : 0;
         const multiplier = (vals.ot_type === "eid_fitr" || vals.ot_type === "eid_adha") ? 2 : 1.5;
         const amount = Math.round(hrRate * hrs * multiplier * 100) / 100;
+        if (dupBlock(state.overtime_logs, x => x.user_id === person.id && x.date === vals.date && Number(x.hours) === hrs && Number(x.multiplier) === multiplier)) return;
         const s = stamp();
         const mon = monthInput.value || new Date().toISOString().slice(0,7);
         const eidNote = vals.ot_type === "eid_fitr" ? "Eid Al-Fitr double pay"
@@ -12419,6 +12563,7 @@ routes.salaries = function (u) {
           note: vals.note || "",
           by: s.by, by_name: s.by_name, at: s.at,
         };
+        if (dupBlock(state.salaries, x => _dk(x.recipient) === _dk(payout.recipient) && _dk(x.month) === _dk(payout.month) && x.date === payout.date && Number(x.amount) === payout.amount)) return;
         state.salaries.push(payout);
         if (vals.paid_from === "owner_personal") {
           recordPersonalPayment({ amount: amt, date: vals.date, source: "salary", ref: payout.id, branch: payout.branch, label: `Salary — ${payout.recipient}` }, s);
@@ -12921,6 +13066,7 @@ routes.penalties = function (u) {
 
         // Repeat-offender doubling: 2nd+ manual "no show" or conduct penalty
         // (rules/uniform/hygiene) for this barista in the same month.
+        if (dupBlock(state.penalties, x => x.user_id === person.id && x.date === vals.date && x.reason_code === reasonSpec.value)) return;
         const penMonth = payMonth(vals.date);
         const category = penaltyDoubleCategory(reasonSpec.value);
         let doubled = false;
@@ -13039,6 +13185,7 @@ routes.maadi_deposits = function (u) {
           photoId = uuid();
           try { await IDB.put(photoId, vals.proof); } catch (e) { console.warn("proof photo save failed", e); photoId = null; }
         }
+        if (dupBlock(state.maadi_deposits, x => x.date === vals.date && Number(x.amount) === amt)) return;
         state.maadi_deposits.push({
           id: uuid(),
           amount: amt,
@@ -13102,6 +13249,7 @@ function maadiCashPrompt(type, onDone) {
       const note = [reasonLbl, (vals.note || "").trim()].filter(Boolean).join(" · ");
       const s = stamp();
       state.maadi_cash_log = state.maadi_cash_log || [];
+      if (dupBlock(state.maadi_cash_log, x => x.type === type && x.date === vals.date && Number(x.amount) === amt && (x.reason || "") === (vals.reason || ""))) return;
       state.maadi_cash_log.push({
         id: uuid(), type, amount: amt, date: vals.date, note, reason: vals.reason || "",
         by: s.by, by_name: s.by_name, at: s.at,
@@ -13138,6 +13286,7 @@ function maadiToPettyPrompt(onDone) {
       if (!vals.date) return toast(T("Pick a date","اختر تاريخاً"), "error");
       const s = stamp();
       const note = [T("Maadi till → petty cash","درج المعادي ← العهدة"), (vals.note || "").trim()].filter(Boolean).join(" · ");
+      if (dupBlock(state.maadi_cash_log, x => x.reason === "petty_topup" && x.date === vals.date && Number(x.amount) === amt)) return;
       const logId = uuid(), pcId = uuid();
       const test = isTestMode() ? { is_test: true } : {};
       state.maadi_cash_log = state.maadi_cash_log || [];
@@ -13340,6 +13489,7 @@ function zawyaCashReceivedPrompt(month, expected, onDone) {
       if (!/^\d{4}-\d{2}$/.test(vals.month || "")) return toast(T("Pick the sales month","اختر شهر المبيعات"), "error");
       const s = stamp();
       state.zawya_cash_received = state.zawya_cash_received || [];
+      if (dupBlock(state.zawya_cash_received, x => x.month === vals.month && x.date === (vals.date || "") && Number(x.amount) === amt)) return;
       state.zawya_cash_received.push({
         id: uuid(), month: vals.month, amount: amt, date: vals.date || "", note: (vals.note || "").trim(),
         by: s.by, by_name: s.by_name, at: s.at,
@@ -13782,6 +13932,7 @@ function renderMaintenanceCard(month, redraw, branches) {
         note: (noteInp.value || "").trim(),
         by: s.by, by_name: s.by_name, at: s.at,
       });
+      if (dupBlock(state.overheads, o => o.branch === entry.branch && o.category === entry.category && o.date === entry.date && Number(o.amount) === Number(entry.amount))) return;
       state.overheads.push(entry);
       mirrorOverheadPayment(entry, s);
       $("#modal-root").innerHTML = "";
@@ -13866,6 +14017,7 @@ function renderMaintenanceCard(month, redraw, branches) {
         note: (noteInp.value || "").trim(),
         by: s.by, by_name: s.by_name, at: s.at,
       });
+      if (dupBlock(state.overheads, o => o.branch === entry.branch && o.category === entry.category && o.date === entry.date && Number(o.amount) === Number(entry.amount))) return;
       state.overheads.push(entry);
       mirrorOverheadPayment(entry, s);
       // Persist any engineer edits as the new default for this plan.
@@ -14578,6 +14730,7 @@ routes.overheads = function (u) {
         const value = `custom_${slug}_${uuid().slice(0, 6)}`;
         const s = stamp();
         state.overhead_custom_cats = state.overhead_custom_cats || [];
+        if (dupBlock(state.overhead_custom_cats, c => _dk(c.label) === _dk(label))) return;
         state.overhead_custom_cats.push({ value, label, updated_at: s.at, updated_by: s.by_name, deleted: false });
         overheadCatsStamp();
         toast(`Added "${label}"`, "ok");
@@ -14813,11 +14966,47 @@ routes.overheads = function (u) {
     secMonthly.innerHTML = "";
     const twoCols = el("div", { style:{ display:"grid", gridTemplateColumns:"repeat(auto-fit,minmax(260px,1fr))", gap:"12px", marginTop:"12px" } });
     for (const br of reportBranches()) twoCols.appendChild(drawBranchPanel(br));
+    twoCols.appendChild(drawEventsPanel());
     secMonthly.appendChild(twoCols);
     secSalary.innerHTML = ""; secSalary.appendChild(drawSalaryCard());
     secMaint.innerHTML  = ""; secMaint.appendChild(renderMaintenanceCard(month, draw));
     secLoan.innerHTML   = ""; secLoan.appendChild(drawLoanCard());
     secTotals.innerHTML = ""; secTotals.appendChild(drawTotalsCard());
+  }
+
+  // Expenses logged with Branch = Events belong to no branch panel, so they get their own.
+  function drawEventsPanel() {
+    const panel = el("div", { class:"card" });
+    panel.appendChild(el("div", { class:"muted small", style:{ textTransform:"uppercase", letterSpacing:"1px", marginBottom:"10px", fontWeight:"700" } },
+      `🎪 Events · ${month}`));
+    const rows = state.overheads.filter(o => o.branch === "events" && ((o.month || (o.date||"").slice(0,7)) === month))
+      .sort((a,b) => String(b.date||b.at||"").localeCompare(String(a.date||a.at||"")) || String(b.at||"").localeCompare(String(a.at||"")));
+    if (!rows.length) panel.appendChild(el("div", { class:"muted small" }, "No Events expenses this month."));
+    for (const r of rows) {
+      panel.appendChild(el("div", { style:{ display:"flex", justifyContent:"space-between", alignItems:"center", fontSize:"12px", marginBottom:"6px" } }, [
+        el("div", { style:{ flex:"1" } }, [
+          `${overheadCatLabel(r.category)}${r.label ? " — "+r.label : ""}`,
+          el("div", { class:"muted small", style:{ fontSize:"11px" } }, `${r.date || ""} · by ${r.by_name || r.by || "—"} · ${paidFromNote(r)}`),
+          el("div", { class:"muted small", style:{ fontSize:"11px" } }, r.event_name ? overheadEventNote(r) : "No event picked"),
+        ]),
+        el("div", { style:{ fontWeight:"700", marginRight:"6px" } }, money(r.amount)),
+        overheadEventBtn(r, draw),
+        overheadPaidFromEditBtn(r, draw),
+        el("button", { class:"btn ghost", style:{ fontSize:"11px", padding:"2px 6px", minHeight:"22px" }, onClick:() => {
+          if (!confirm(`Delete this ${money(r.amount)} expense (and any petty-cash / bank record)?`)) return;
+          state.overheads     = state.overheads.filter(x => x.id !== r.id);
+          state.petty_cash    = (state.petty_cash || []).filter(x => x.ref !== r.id);
+          state.bank_ledger   = (state.bank_ledger || []).filter(x => x.ref !== r.id);
+          state.owner_account = (state.owner_account || []).filter(x => !(x.ref === r.id && !x.reimbursed));
+          saveState(); toast("Deleted"); draw();
+        }}, "🗑"),
+      ]));
+    }
+    panel.appendChild(el("div", { style:{ borderTop:"1px solid var(--border)", paddingTop:"6px", marginTop:"4px", display:"flex", justifyContent:"space-between", fontWeight:"700", fontSize:"13px" } }, [
+      el("span", {}, "Total this month"),
+      el("span", {}, money(rows.reduce((a,r) => a + (Number(r.amount)||0), 0))),
+    ]));
+    return panel;
   }
 
   function drawBranchPanel(br) {
@@ -15368,6 +15557,7 @@ routes.overheads = function (u) {
         if (vals.category === "misc" && !(vals.label || "").trim()) {
           return toast("Please describe the miscellaneous item", "error");
         }
+        if (dupBlockGrouped(state.overheads, "link_id", "amount", amt, o => o.date === vals.date && o.category === vals.category)) return;
         const s = stamp();
         const label = (vals.label || "").trim();
         const paidFrom = vals.paid_from || "";
@@ -15487,7 +15677,7 @@ routes.overhead_log_new = function (u) {
   // ── This month's variable overhead, visible to this user ──
   const mine = state.overheads
     .filter(o => ((o.month || (o.date || "").slice(0, 7)) === month) && !isRecurringOverheadCat(o.category))
-    .filter(o => u.role !== "head_barista" || myBranches.includes(o.branch))
+    .filter(o => u.role !== "head_barista" || myBranches.includes(o.branch) || o.branch === "events")
     .slice()
     .sort((a, b) => (b.at || b.date || "").localeCompare(a.at || a.date || ""));
 
@@ -15575,6 +15765,7 @@ routes.overhead_log_new = function (u) {
         if (vals.category === "misc" && !(vals.label || "").trim()) {
           return toast(T("Please describe the miscellaneous item","اكتب وصفاً للبند النثري"), "error");
         }
+        if (dupBlockGrouped(state.overheads, "link_id", "amount", amt, o => o.date === vals.date && o.category === vals.category)) return;
         const s = stamp();
         const label = (vals.label || "").trim();
         const paidFrom = vals.paid_from || "";
@@ -16251,6 +16442,7 @@ routes.equipment_register = function (u) {
           by: s.by, by_name: s.by_name, at: s.at, updated_at: s.at,
           ...(isTestMode() ? { is_test: true } : {}),
         };
+        if (dupBlock(state.equipment, x => _dk(x.name) === _dk(asset.name) && x.purchase_date === asset.purchase_date && x.branch === asset.branch && Number(x.cost) === asset.cost)) return;
         state.equipment.unshift(asset);
         _assetLedger(asset, s);
         saveState();
@@ -16603,6 +16795,7 @@ routes.bank = function (u) {
       onSubmit: (v) => {
         const amt = Number(v.amount); if (!amt) return toast("Amount required", "error");
         const s = stamp();
+        if (dupBlock(state.bank_ledger, x => x.type === "manual" && x.date === v.date && Number(x.amount) === amt && _dk(x.supplier) === _dk(v.supplier))) return;
         state.bank_ledger.push({ id: uuid(), date: v.date, amount: amt, supplier: v.supplier, type: "manual", by: s.by, by_name: s.by_name, at: s.at, note: v.note });
         saveState(); toast("Saved"); render();
       }
@@ -17288,8 +17481,20 @@ routes.sales_import = function (u) {
     preview.appendChild(el("button", { class: "btn", style: { marginTop: "12px" }, onClick: () => commit() }, `Import ${parsed.rows.length} rows`));
   }
 
+  function salesAlreadyImported() {
+    const key = (r, br) => [br, r.date, _dk(r.item), _dk(r.sku), Number(r.qty), Number(r.net_sales ?? r.net)].join("|");
+    const have = new Set((state.sales || []).filter(r => notTest(r)).map(r => key(r, r.branch)));
+    const rows = (parsed && parsed.rows) || [];
+    const hits = rows.filter(r => have.has(key(r, canonBranch(r.branch || branchDefault)))).length;
+    if (!rows.length || hits <= rows.length / 2) return false;
+    alert(T(`⛔ Duplicate — NOT imported.\n\n${hits} of the ${rows.length} rows in this file are already in the app.`,
+      `⛔ مكرر — لم يتم الاستيراد.\n\n${hits} من ${rows.length} صف في هذا الملف موجودة بالفعل.`));
+    return true;
+  }
+
   function commit() {
     if (!parsed || parsed.rows.length === 0) return toast("Nothing to import", "error");
+    if (salesAlreadyImported()) return;
     const s = stamp();
     const batch = uuid();
     const importedBranches = new Set();
@@ -17326,6 +17531,7 @@ routes.sales_import = function (u) {
   }
 
   function commitAll() {
+    if (salesAlreadyImported()) return;
     const s = stamp();
     const parts = [];
 
@@ -18404,6 +18610,7 @@ routes.roster = function (u) {
       addBtn.addEventListener("click", () => {
         if (!dateInp.value) return toast("Please pick a date", "error");
         if (!titleInp.value.trim()) return toast("Please enter a title", "error");
+        if (dupBlock(state.special_dates, x => x.date === dateInp.value && x.branch === branchSel.value && _dk(x.title) === _dk(titleInp.value))) return;
         const s = stamp();
         state.special_dates.push({
           id: uuid(), date: dateInp.value, branch: branchSel.value,
@@ -18449,6 +18656,8 @@ routes.roster = function (u) {
       existing.user_id = user.id; existing.user_name = user.name;
       existing.by = s.by; existing.by_name = s.by_name; existing.at = s.at;
     } else {
+      if (state.rosters.some(r => r.week_of === weekOf && r.branch === branch && r.shift === shift && r.day === day && r.user_id === user.id))
+        return toast(T(`${user.name} is already on this shift — not added twice`, `${user.name} موجود بالفعل في هذه الوردية`), "error");
       state.rosters.push({
         id: uuid(), week_of: weekOf, branch, shift, day,
         ...(slot > 1 ? { slot } : {}),
@@ -19115,6 +19324,7 @@ routes.menu = function (u) {
       ],
       onSubmit: (v) => {
         if (!v.name || !v.name.trim()) return toast("Name is required", "error");
+        if (dupBlock(state.menu, m => _dk(m.name) === _dk(v.name))) return;
         state.menu.push({
           id: "menu_" + uuid().slice(0, 6),
           name: v.name.trim(),
@@ -20005,8 +20215,6 @@ routes.dashboard = function (u, params) {
     const events = (state.special_dates || []).filter(e => e.branch === "events" && inR(e.date));
     const revs = (state.event_extra_revenue || []).filter(r => inR(r.date));
     const ovs = (state.overheads || []).filter(o => notTest(o) && isEventsOverhead(o) && o.paid !== false);
-    const dated = ovs.filter(o => o.event_date && inR(o.event_date));
-    const general = ovs.filter(o => !o.event_date && inR(o.month || o.date));   // Branch = Events, no particular day
     const stock = (state.event_consumption || []).filter(r => !r.is_test && !r.voided_at && inR(r.event_date));
     const wages = (state.rosters || []).filter(r => r.branch === "events" && r.user_id).map(r => {
       const dt = new Date(r.week_of + "T12:00:00"); dt.setDate(dt.getDate() + ROSTER_DAYS.indexOf(r.day));
@@ -20018,9 +20226,14 @@ routes.dashboard = function (u, params) {
     const norm = (x) => String(x || "").toLowerCase().replace(/\([^)]*\)/g, " ").replace(/[^a-z0-9]+/g, " ").trim();
     const costByName = new Map(state.menu.map(m => [norm(m.name), Number(m.cost_egp) || 0]));
     const dayOf = (r) => normalizeDate(r.date).slice(0, 10);
-    const dates = [...new Set([...events.map(e => e.date), ...revs.map(r => r.date), ...dated.map(o => o.event_date), ...stock.map(r => r.event_date), ...wages.map(w => w.date), ...till.map(dayOf)])].sort();
+    // An Events expense with no event picked still belongs to a day if it is dated on an event day.
+    const eventDays = new Set([...events.map(e => e.date), ...revs.map(r => r.date), ...stock.map(r => r.event_date), ...wages.map(w => w.date), ...till.map(dayOf)]);
+    const ovDay = (o) => o.event_date || (eventDays.has(String(o.date || "").slice(0, 10)) ? String(o.date).slice(0, 10) : "");
+    const dated = ovs.filter(o => ovDay(o) && inR(ovDay(o)));
+    const general = ovs.filter(o => !ovDay(o) && inR(o.month || o.date));   // no event picked, not dated on an event day
+    const dates = [...new Set([...events.map(e => e.date), ...revs.map(r => r.date), ...dated.map(ovDay), ...stock.map(r => r.event_date), ...wages.map(w => w.date), ...till.map(dayOf)])].sort();
     const days = dates.map(d => {
-      const rev = revs.filter(r => r.date === d), exp = dated.filter(o => o.event_date === d), used = stock.filter(r => r.event_date === d),
+      const rev = revs.filter(r => r.date === d), exp = dated.filter(o => ovDay(o) === d), used = stock.filter(r => r.event_date === d),
         wg = wages.filter(w => w.date === d), tl = till.filter(r => dayOf(r) === d);
       const tillNet = sum(tl, r => r.net_sales) / 1.14;
       const tillCost = tl.reduce((a, r) => a + (costByName.get(norm(r.item)) || 0) * (Number(r.qty) || 0), 0);
@@ -20607,7 +20820,7 @@ routes.dashboard = function (u, params) {
         if (ev.general.length) rows.push(el("tr", {}, [el("td", { colspan: "2" }, T(`Events overheads not tied to a day (${ev.general.length})`, `مصاريف فعاليات غير مربوطة بيوم (${ev.general.length})`)), cell("—"), cell(money(ev.generalExp)), cell("—"), profitCell(-ev.generalExp), el("td", {}, "")]));
         if (rows.length) diag.appendChild(el("div", { class: "card", style: { marginTop: "8px", overflowX: "auto" } }, [
           el("div", { style: { fontWeight: "700" } }, T("💰 Event revenue & profit by day (owner only)", "💰 إيراد وربح الفعاليات يوم بيوم (المالك فقط)")),
-          el("div", { class: "muted small" }, T("Profit = revenue − expenses − stock used. Revenue is what you added on the Weekly Schedule (plus till sales only if Maadi was marked closed that day). Expenses are day wages from the Weekly Schedule plus event overheads. Stock used comes from Event Stock Usage. None of this is counted in Maadi or OX.", "الربح = الإيراد − المصروفات − المخزون المستهلك. الإيراد هو ما أضفته في الجدول الأسبوعي (ومبيعات الكاشير فقط لو المعادي مسجّل مغلق في اليوم). المصروفات هي أجور الأيام من الجدول مع مصاريف الفعاليات. المخزون المستهلك من تسجيل استهلاك الفعاليات. لا شيء من هذا محسوب على المعادي أو OX.")),
+          el("div", { class: "muted small" }, T("Profit = revenue − expenses − stock used. Revenue is what you added on the Weekly Schedule (plus till sales only if Maadi was marked closed that day). Expenses are day wages from the Weekly Schedule plus event overheads (those you linked to the event, and Events expenses dated that day). Stock used comes from Event Stock Usage. None of this is counted in Maadi or OX.", "الربح = الإيراد − المصروفات − المخزون المستهلك. الإيراد هو ما أضفته في الجدول الأسبوعي (ومبيعات الكاشير فقط لو المعادي مسجّل مغلق في اليوم). المصروفات هي أجور الأيام من الجدول مع مصاريف الفعاليات (المربوطة بالفعالية، ومصاريف فرع الفعاليات المؤرخة في نفس اليوم). المخزون المستهلك من تسجيل استهلاك الفعاليات. لا شيء من هذا محسوب على المعادي أو OX.")),
           el("table", {}, [
             el("thead", {}, el("tr", {}, [el("th", {}, T("Date","التاريخ")), el("th", {}, T("Event","الفعالية")), ...[T("Revenue","الإيراد"), T("Expenses","المصروفات"), T("Stock used","المخزون"), T("Profit","الربح")].map(h => el("th", { class: "num" }, h)), el("th", {}, T("By","بواسطة"))])),
             el("tbody", {}, [...rows, sumRow(T("All events","كل الفعاليات"), ev.rev, ev.exp, ev.used, {})]),
@@ -21217,7 +21430,7 @@ routes.settings = function (u) {
       const entry = { id: existing.id || uuid(), name, daily_rate: Number(rateIn.value) || 0, notes: notesIn.value.trim(), active: activeChk.checked };
       state.external_baristas = state.external_baristas || [];
       if (idx !== null) { state.external_baristas[idx] = entry; }
-      else { state.external_baristas.push(entry); }
+      else { if (dupBlock(state.external_baristas, x => _dk(x.name) === _dk(name))) return; state.external_baristas.push(entry); }
       saveState(); renderExtBaristas(); toast(idx !== null ? "External barista updated ✓" : "External barista added ✓");
     }}, "Save"));
     btnRow.appendChild(el("button", { class: "btn secondary", style: { background: "var(--bg3)" }, onClick: () => {
@@ -21830,6 +22043,8 @@ routes.cleaning_log_new = function (u) {
         for (let i = 0; i < photoBlobs.length; i++) {
           try { await IDB.put(photoIds[i], photoBlobs[i]); } catch (e) { console.warn(e); }
         }
+        if (dupBlock(state.cleaning_logs, x => x.branch === branch && x.date === date && x.by === s.by && _dk(x.note) === _dk(note)
+            && Date.now() - Date.parse(x.at || 0) < 4 * 60 * 60 * 1000)) return;
         state.cleaning_logs.push({
           id: uuid(), at: s.at, by: s.by, by_name: s.by_name, device: s.device,
           branch, date,
@@ -25766,6 +25981,7 @@ routes.assets_new = function (u) {
     if (!urls.length) { toast("Upload a file first", "error"); return; }
     const s = stamp();
     state.assets = state.assets || [];
+    if (dupBlock(state.assets, x => _dk(x.title) === _dk(title))) return;
     state.assets.unshift({
       id: uuid(),
       at: s.at,
@@ -26949,7 +27165,7 @@ routes.app_guide = function (u) {
         "Each month, tick a bill as <strong>paid</strong> and enter the actual amount and date. This creates a record for that month only — editing the preset amount affects the current and future months, but never rewrites a past month's history.",
         "One-off costs (marketing, sponsorships, uniforms, maintenance, pest control, miscellaneous) are logged manually with <strong>➕</strong> whenever they happen, instead of monthly. Anything that adds to <strong>stock</strong> goes in Record Purchase instead — not here.",
         "<strong>Both branches:</strong> for a shared cost, pick <strong>🔀 Both branches</strong>, enter one total and OX's share % — it saves as two linked entries, one per branch, so each branch's P&L carries its part. Deleting one removes both.",
-        "<strong>For an event?</strong> When logging a one-off cost you can pick the event it belongs to, or tap <strong>🎪</strong> on an entry already logged. The Dashboard's Events tab then shows each event day's revenue, expenses, stock used and profit, with a total for events that run several days. A tagged expense counts under Events, not under the branch. For older entries, open <strong>🎪 Link older expenses to events</strong> at the bottom of the screen: every past one-off expense is listed, month by month.",
+        "<strong>For an event?</strong> When logging a one-off cost you can pick the event it belongs to, or tap <strong>🎪</strong> on an entry already logged. The Dashboard's Events tab then shows each event day's revenue, expenses, stock used and profit, with a total for events that run several days. A tagged expense counts under Events, not under the branch. For older entries, open <strong>🎪 Link older expenses to events</strong> at the bottom of the screen: every past one-off expense is listed, month by month. Expenses logged with Branch = Events have their own <strong>🎪 Events</strong> box under Monthly tracking, where you can also delete one. If no event was picked, they still count on the event day they are dated. The app never saves duplicates: in every entry form, if the same thing is already recorded (for an expense: same date, category and amount) you get a ⛔ Duplicate warning and nothing is saved. When a new version is released, open apps restart by themselves after a few seconds; you do not need to reinstall anything.",
         "<strong>Paid from:</strong> choose Petty cash, Owner's bank, or Credit card and the app writes the matching drawdown automatically (petty-cash expense or bank-ledger entry). Leave it on <em>not tracked</em> if the cash movement is recorded elsewhere. The overhead line is always the expense in the P&L — the payment record is not double-counted.",
         "The page totals paid vs unpaid per branch — this total feeds directly into the Dashboard's profit calculation for that month.",
       ],
@@ -26958,7 +27174,7 @@ routes.app_guide = function (u) {
         "كل شهر، حدد الفاتورة كـ <strong>مدفوعة</strong> وأدخل المبلغ الفعلي والتاريخ. هذا يُنشئ سجلاً لذلك الشهر فقط — تعديل المبلغ المبدئي يؤثر على الشهر الحالي والمقبل فقط، ولا يغيّر تاريخ الأشهر السابقة أبداً.",
         "التكاليف لمرة واحدة (تسويق، رعاية، يونيفورم، صيانة، مكافحة حشرات، متفرقات) تُسجَّل يدوياً بزر <strong>➕</strong> عند حدوثها. أي شيء يُضاف إلى <strong>المخزون</strong> يُسجَّل في تسجيل مشترى وليس هنا.",
         "<strong>الفرعان معاً:</strong> للتكلفة المشتركة اختر <strong>🔀 الفرعان معاً</strong>، أدخل إجمالياً واحداً ونسبة OX — يُحفظ كقيدين مرتبطين، واحد لكل فرع، فيتحمّل كل فرع نصيبه. حذف أحدهما يحذف كليهما.",
-        "<strong>لفعالية معينة؟</strong> عند تسجيل مصروف لمرة واحدة يمكنك اختيار الفعالية التي يخصها، أو الضغط على <strong>🎪</strong> بجانب قيد مسجّل. يعرض تبويب الفعاليات في لوحة التقارير إيراد ومصروفات ومخزون وربح كل يوم فعالية، مع إجمالي للفعاليات الممتدة عدة أيام. المصروف المربوط بفعالية يُحسب على الفعاليات لا على الفرع. للقيود القديمة افتح <strong>🎪 ربط المصروفات القديمة بالفعاليات</strong> أسفل الشاشة: تظهر كل المصروفات لمرة واحدة السابقة شهراً بشهر.",
+        "<strong>لفعالية معينة؟</strong> عند تسجيل مصروف لمرة واحدة يمكنك اختيار الفعالية التي يخصها، أو الضغط على <strong>🎪</strong> بجانب قيد مسجّل. يعرض تبويب الفعاليات في لوحة التقارير إيراد ومصروفات ومخزون وربح كل يوم فعالية، مع إجمالي للفعاليات الممتدة عدة أيام. المصروف المربوط بفعالية يُحسب على الفعاليات لا على الفرع. للقيود القديمة افتح <strong>🎪 ربط المصروفات القديمة بالفعاليات</strong> أسفل الشاشة: تظهر كل المصروفات لمرة واحدة السابقة شهراً بشهر. مصروفات فرع الفعاليات لها مربع <strong>🎪 الفعاليات</strong> في المتابعة الشهرية ويمكن حذفها من هناك. ولو لم تُختر فعالية فهي تُحسب على يوم الفعالية المؤرخة فيه. التطبيق لا يحفظ أي تكرار: في كل نماذج الإدخال، لو الشيء نفسه مسجّل بالفعل (للمصروف: نفس التاريخ والتصنيف والمبلغ) يظهر تحذير ⛔ مكرر ولا يتم الحفظ. عند إصدار نسخة جديدة يُعاد تشغيل التطبيقات المفتوحة تلقائياً بعد بضع ثوانٍ، دون الحاجة لإعادة التثبيت.",
         "<strong>مدفوع من:</strong> اختر النثرية أو بنك المالك أو بطاقة الائتمان فيسجّل التطبيق الخصم المقابل تلقائياً (مصروف نثرية أو قيد بنكي). اتركه على <em>غير متتبَّع</em> إذا كانت حركة الكاش مسجلة في مكان آخر. قيد المصروف الثابت هو دائماً المصروف في الأرباح والخسائر — سجل الدفع لا يُحتسب مرتين.",
         "الصفحة تجمع المدفوع مقابل غير المدفوع لكل فرع — هذا الإجمالي يُستخدم مباشرةً في حساب الربح على لوحة التقارير لذلك الشهر.",
       ],
@@ -29019,6 +29235,8 @@ routes.scorecard = function(u) {
       const rat = parseFloat(cfRating.value);
       if (!uid||isNaN(rat)||rat<1||rat>5) { toast("Select barista and enter 1–5 rating","error"); return; }
       if (!state.customer_feedback) state.customer_feedback=[];
+      if (dupBlock(state.customer_feedback, x => x.barista_id === uid && Number(x.rating) === rat && x.source === cfSrc.value && _dk(x.note) === _dk(cfNote.value)
+          && String(x.at || "").slice(0, 10) === now().slice(0, 10))) return;
       state.customer_feedback.push({
         id:uuid(), at:now(), by:u.id, by_name:u.name,
         user_id:uid, barista_id:uid,
@@ -30303,6 +30521,7 @@ routes.suggestions = function(u) {
         date: new Date().toISOString().slice(0, 10),
         public: false,
       };
+      if (dupBlock(state.suggestions, x => x.type === entry.type && _dk(x.text) === _dk(entry.text))) return;
       state.suggestions.push(entry);
       saveState();
       textArea.value = "";
