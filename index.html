@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261213-033 -->
+<!-- CB_BUILD:20261215-975 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261213-033";
+  var BUILD = "20261215-975";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -6820,7 +6820,8 @@ routes.data_management = function (u) {
     for (const x of shown) {
       const r = x.record;
       const rowActions = el("div", { style: { display: "flex", gap: "4px" } });
-      rowActions.appendChild(el("button", {
+      // Penalties are owner-only (Haïdi, 2026-12-15): a head barista could otherwise zero one out here.
+      if (canManage || x.type.key !== "penalties") rowActions.appendChild(el("button", {
         class: "btn ghost", style: { width: "auto" },
         title: T("Edit","تعديل"),
         onClick: () => {
@@ -12833,6 +12834,10 @@ routes.penalties = function (u) {
   state.deleted_penalties   = state.deleted_penalties   || [];
 
   const canEnter = (u.role === "owner" || u.role === "head_barista");
+  // Only the owner may edit or delete a penalty, or clear the penalty trash (Haïdi, 2026-12-15):
+  // head baristas were deleting penalties, including their own. They can still RECORD penalties
+  // and restore deleted ones.
+  const canManagePen = u.role === "owner";
 
   const btnRow = el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } });
   if (canEnter) {
@@ -12928,7 +12933,7 @@ routes.penalties = function (u) {
       ]),
       el("div", { class: "v" }, money(r.amount)),
     ]);
-    if (canEnter) {
+    if (canManagePen) {
       row.appendChild(el("button", {
         class: "btn ghost",
         style: { marginLeft: "8px" },
@@ -13076,7 +13081,7 @@ routes.penalties = function (u) {
           }, T("↩ Restore","↩ استعادة")),
         ]));
       }
-      if (canEnter) {
+      if (canManagePen) {
         trash.appendChild(el("button", {
           class: "btn ghost",
           style: { marginTop: "8px", color: "var(--bad)" },
