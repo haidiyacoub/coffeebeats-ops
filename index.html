@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261215-975 -->
+<!-- CB_BUILD:20261217-522 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261215-975";
+  var BUILD = "20261217-522";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -5986,6 +5986,42 @@ function overheadEventField(o) {
 // ---- Duplicate guard (all entry forms) ----------------------------------------------------------
 // Returns true — and warns on screen — when a live record already matches, so the caller must not save.
 const _dk = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+// Fuzzy text match for duplicate checks (Haïdi, 2026-12-17): changing a letter, a space, a hamza,
+// ة/ه, ى/ي, diacritics or punctuation does NOT make an entry new. Only a genuinely different text does.
+const _normTxt = (v) => String(v ?? "").toLowerCase()
+  .replace(/[\u064B-\u0652\u0670\u0640]/g, "")              // harakat, dagger alef, tatweel
+  .replace(/[أإآٱ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/ؤ/g, "و").replace(/ئ/g, "ي")
+  .replace(/[^\p{L}\p{N}]+/gu, "");                          // spaces, punctuation, emoji
+function _lev(a, b) {
+  const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+function similarText(a, b) {
+  a = _normTxt(a); b = _normTxt(b);
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (Math.min(a.length, b.length) >= 4 && (a.includes(b) || b.includes(a))) return true;
+  return _lev(a, b) <= Math.max(1, Math.floor(Math.max(a.length, b.length) * 0.2));
+}
+// Two purchases carry the same items: inventory lines by exact item, "Other" lines by a similar title.
+function samePurchaseLines(a, b) {
+  a = a || []; b = b || [];
+  if (a.length !== b.length) return false;
+  const used = new Set();
+  return a.every(x => {
+    const j = b.findIndex((y, k) => !used.has(k) && ((x.inv_item_id || y.inv_item_id)
+      ? x.inv_item_id === y.inv_item_id
+      : similarText(x.description || x.item_name, y.description || y.item_name)));
+    if (j < 0) return false;
+    used.add(j); return true;
+  });
+}
 function dupWarn(hit) {
   const who = hit && (hit.by_name || hit.created_by_name || hit.requested_by_name || hit.author_name);
   const at = hit && (hit.at || hit.created_at || hit.requested_at);
@@ -10717,8 +10753,12 @@ routes.purchase_new = function (u) {
       }
     }
 
-    if (dupBlockGrouped(state.purchases, "split_group", "total", total, p => p.date === date && _dk(p.supplier) === _dk(supplier)
-        && (branch === "both" ? !!p.split_group : !p.split_group && p.branch === branch))) return;
+    // Duplicate = same day, branch and total, a similar supplier name AND the same items (Haïdi, 2026-12-17).
+    // Same total alone is not enough: Almond ×2 = 315 and Coconut ×2 = 315 from كوانتا are two receipts.
+    // Titles are compared loosely, so retyping one with a letter changed is still caught.
+    if (dupBlockGrouped(state.purchases, "split_group", "total", total, p => p.date === date && similarText(p.supplier, supplier)
+        && (branch === "both" ? !!p.split_group : !p.split_group && p.branch === branch)
+        && samePurchaseLines(lines, p.lines))) return;
     if (branch === "both") {
       // Split the shared cost into two linked purchases whose totals sum exactly.
       const zPct = Math.min(100, Math.max(0, Number(splitZawyaPct) || 0));
