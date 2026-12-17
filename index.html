@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261217-522 -->
+<!-- CB_BUILD:20261217-524 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261217-522";
+  var BUILD = "20261217-524";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -2088,7 +2088,7 @@ let _pullPendingAfterFlush = false;
 const STATE_CHUNKS = {
   config:        ["settings", "salary_config", "hb_incentive_config", "hb_recipe_order", "gcal_api_key", "events_config", "om_overrides", "om_ar_overrides", "blocked_feedback_ids", "cp_staff_links"],
   menu_data:     ["menu"],
-  users_items:   ["items", "purchase_units", "inventory_alerts", "suppliers"],
+  users_items:   ["items", "purchase_units", "inventory_alerts", "suppliers", "supplier_aliases"],
   recipes:       ["handbook_recipes"],   // split out — can be large with BOM data
   waste:         ["waste", "deleted_waste", "stock_adjustments", "stock_setpoints_done", "event_consumption"],
   purchases:     ["purchases", "petty_cash", "bank_ledger", "owner_account", "deleted_purchases", "maadi_cash_log", "zawya_cash_received"],
@@ -6022,6 +6022,51 @@ function samePurchaseLines(a, b) {
     used.add(j); return true;
   });
 }
+// ---- Supplier name directory (Haïdi, 2026-12-17) ----------------------------------------------
+// One supplier, many spellings: كوانتا / شركة كوانتا / Quanta are the same company. Used by the purchase
+// duplicate check and as suggestions in the Supplier box. Seeded below; owner + head barista add / edit
+// spellings on the Supplier List screen (state.supplier_aliases overrides the seed by id).
+const SUPPLIER_NAME_SEED = [
+  { id: "sn_quanta",     name: "Quanta",        aliases: ["كوانتا", "شركة كوانتا"] },
+  { id: "sn_jet",        name: "Jet",           aliases: ["جيت", "شركة جيت", "شركة Jet"] },
+  { id: "sn_ritual",     name: "Ritual",        aliases: ["Rituals", "ريتوال", "شركة ريتوال"] },
+  { id: "sn_lamar",      name: "Lamar",         aliases: ["لمار", "شركة لمار", "لبن لمار"] },
+  { id: "sn_dina",       name: "Dina Farms",    aliases: ["مزارع دينا", "لبن مزارع دينا"] },
+  { id: "sn_heim",       name: "Heim Foods",    aliases: ["هايم", "هايم فودز"] },
+  { id: "sn_biovana",    name: "Biovana",       aliases: ["بيوفانا", "شركة بيوفانا", "مياه بيوفانا"] },
+  { id: "sn_juhayna",    name: "Juhayna",       aliases: ["جهينه", "لبن جهينه"] },
+  { id: "sn_panda",      name: "Panda",         aliases: ["بنده", "ماركت بنده", "سوبر ماركت بنده"] },
+  { id: "sn_gomla",      name: "Beit El Gomla", aliases: ["بيت الجمله", "سوبر ماركت بيت الجمله"] },
+  { id: "sn_sakr",       name: "El Sakr",       aliases: ["صقر", "شركة صقر"] },
+  { id: "sn_uber",       name: "Uber",          aliases: ["اوبر"] },
+  { id: "sn_abuauf",     name: "Abu Auf",       aliases: ["ابو عوف", "ابوعوف"] },
+  { id: "sn_solo",       name: "Solo",          aliases: ["صولو", "شركة صولو"] },
+  { id: "sn_raya",       name: "Raya Market",   aliases: ["رايه ماركت", "سوبر ماركت رايه"] },
+  { id: "sn_abdelmaboud",name: "Abdel Maboud",  aliases: ["عبدالمعبود", "بن عبدالمعبود"] },
+];
+function supplierDirectory() {
+  const byId = new Map(SUPPLIER_NAME_SEED.map(x => [x.id, x]));
+  for (const x of (state.supplier_aliases || [])) { if (x.deleted) byId.delete(x.id); else byId.set(x.id, x); }
+  return [...byId.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+// Which directory supplier a typed name belongs to ("" = unknown). A spelling at the START of the
+// text wins ("اوبر توصيل من شركة ريتوال" is Uber, not Ritual); otherwise the longest one inside it
+// ("مياه بيوفانا" → Biovana). Spellings are compared loosely (hamza, ة/ه, spaces…).
+function supplierKey(text) {
+  const t = _normTxt(text); if (!t) return "";
+  let best = "", bestStart = false, bestLen = 0;
+  for (const sp of supplierDirectory()) for (const a of [sp.name, ...(sp.aliases || [])]) {
+    const n = _normTxt(a); if (n.length < 3) continue;
+    const start = t.startsWith(n);
+    if (!start && !t.includes(n)) continue;
+    if ((start && !bestStart) || (start === bestStart && n.length > bestLen)) { best = sp.id; bestStart = start; bestLen = n.length; }
+  }
+  return best;
+}
+function sameSupplier(a, b) {
+  const ka = supplierKey(a), kb = supplierKey(b);
+  return (ka && kb) ? ka === kb : similarText(a, b);
+}
 function dupWarn(hit) {
   const who = hit && (hit.by_name || hit.created_by_name || hit.requested_by_name || hit.author_name);
   const at = hit && (hit.at || hit.created_at || hit.requested_at);
@@ -9336,11 +9381,60 @@ routes.reorder_action_list = function (u) {
   return wrap;
 };
 
+// "Supplier names & spellings" card on the Supplier List screen. Owner + head barista add / edit;
+// only the owner removes. Each entry: one name + its other spellings (Arabic, English, شركة …).
+function supplierNamesCard(u) {
+  const card = el("div", { class: "card", style: { marginBottom: "14px" } });
+  const canEdit = u.role === "owner" || u.role === "head_barista";
+  const splitList = (v) => String(v || "").split(/[,،\n]/).map(x => x.trim()).filter(Boolean);
+  const save = (rec) => {
+    state.supplier_aliases = (state.supplier_aliases || []).filter(x => x.id !== rec.id);
+    state.supplier_aliases.push({ ...rec, updated_at: now(), updated_by: currentUser()?.name || "?" });
+    saveState(); draw();
+  };
+  const edit = (sp) => openPrompt({
+    title: sp ? T(`Edit ${sp.name}`, `تعديل ${sp.name}`) : T("Add a supplier","إضافة مورد"),
+    fields: [
+      { key: "name", label: T("Supplier name","اسم المورد"), type: "text", value: sp ? sp.name : "", required: true },
+      { key: "aliases", label: T("Other spellings — separate with commas (e.g. كوانتا, شركة كوانتا)","طرق كتابة أخرى — افصل بينها بفاصلة (مثال: كوانتا، شركة كوانتا)"), type: "text", value: sp ? (sp.aliases || []).join("، ") : "" },
+    ],
+    onSubmit: (vals) => {
+      const name = String(vals.name || "").trim(); if (!name) return;
+      const clash = supplierDirectory().find(x => (!sp || x.id !== sp.id) && [x.name, ...(x.aliases || [])].some(a => similarText(a, name)));
+      if (clash) { toast(T(`"${name}" is already listed as ${clash.name}`, `"${name}" مسجّل بالفعل باسم ${clash.name}`), "error"); return; }
+      save({ id: sp ? sp.id : "sn_" + uuid().slice(0, 8), name, aliases: splitList(vals.aliases).filter(a => !similarText(a, name)) });
+      toast(T("Saved","تم الحفظ"));
+    },
+  });
+  function draw() {
+    card.innerHTML = "";
+    card.appendChild(el("div", { style: { fontWeight: "700" } }, T("🏷 Supplier names & spellings","🏷 أسماء الموردين وطرق كتابتها")));
+    card.appendChild(el("div", { class: "muted small", style: { margin: "2px 0 8px" } },
+      T("One supplier, all the ways it gets typed. Purchases from any of these spellings count as the same supplier when checking for duplicates.",
+        "مورد واحد بكل طرق كتابته. أي مشتريات بأي من هذه الأسماء تُعتبر نفس المورد عند فحص التكرار.")));
+    for (const sp of supplierDirectory()) {
+      const row = el("div", { class: "kv", style: { alignItems: "center" } }, [
+        el("div", { class: "k" }, [el("div", {}, sp.name), el("div", { class: "muted small" }, (sp.aliases || []).join(" · ") || "—")]),
+      ]);
+      if (canEdit) row.appendChild(el("button", { class: "btn ghost", style: { width: "auto" }, onClick: () => edit(sp) }, "✎"));
+      if (u.role === "owner") row.appendChild(el("button", { class: "btn ghost", style: { width: "auto", color: "var(--bad)" }, onClick: () => {
+        if (!confirm(T(`Remove ${sp.name} from the list?`, `حذف ${sp.name} من القائمة؟`))) return;
+        save({ id: sp.id, name: sp.name, aliases: [], deleted: true });
+      } }, "🗑"));
+      card.appendChild(row);
+    }
+    if (canEdit) card.appendChild(el("button", { class: "btn secondary", style: { marginTop: "8px" }, onClick: () => edit(null) }, T("➕ Add supplier","➕ إضافة مورد")));
+  }
+  draw();
+  return card;
+}
+
 routes.supplier_list = function (u) {
   const wrap = el("div", {});
   wrap.appendChild(header(T("Supplier List","قائمة الموردين"), T("Assign suppliers to inventory items. Baristas see this when a reorder alert fires.","عيّن موردين لأصناف المخزون. يراها البريستا عند إطلاق تنبيه إعادة طلب.")));
 
   state.suppliers = state.suppliers || {};
+  wrap.appendChild(supplierNamesCard(u));
 
   const INV_CATS_SL = [
     { value: "coffee-beans", label: "Coffee Beans" }, { value: "milk",         label: "Milk" },
@@ -10341,6 +10435,10 @@ routes.purchase_new = function (u) {
     form.appendChild(el("label", {}, T("Supplier","المورد")));
     const sInput = el("input", { type:"text", value: supplier, placeholder: T("e.g. Beano's, Juhayna, Ahmad Tea","مثال: بينوز، جهينة، أحمد تي") });
     sInput.addEventListener("input", () => supplier = sInput.value);
+    // Suggest the directory names so the same supplier is typed the same way every time.
+    sInput.setAttribute("list", "cb_supplier_names");
+    form.appendChild(el("datalist", { id: "cb_supplier_names" },
+      supplierDirectory().flatMap(sp => [sp.name, ...(sp.aliases || []).slice(0, 1)]).map(n => el("option", { value: n }))));
     sInput.addEventListener("change", () => {   // supplier decides substitute vs default pack: re-apply to lines still on the default pack
       let moved = false;
       for (const l of lines) {
@@ -10756,7 +10854,7 @@ routes.purchase_new = function (u) {
     // Duplicate = same day, branch and total, a similar supplier name AND the same items (Haïdi, 2026-12-17).
     // Same total alone is not enough: Almond ×2 = 315 and Coconut ×2 = 315 from كوانتا are two receipts.
     // Titles are compared loosely, so retyping one with a letter changed is still caught.
-    if (dupBlockGrouped(state.purchases, "split_group", "total", total, p => p.date === date && similarText(p.supplier, supplier)
+    if (dupBlockGrouped(state.purchases, "split_group", "total", total, p => p.date === date && sameSupplier(p.supplier, supplier)
         && (branch === "both" ? !!p.split_group : !p.split_group && p.branch === branch)
         && samePurchaseLines(lines, p.lines))) return;
     if (branch === "both") {
