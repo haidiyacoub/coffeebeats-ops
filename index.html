@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261218-067 -->
+<!-- CB_BUILD:20261218-068 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261218-067";
+  var BUILD = "20261218-068";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -922,10 +922,19 @@ function activeBranches(ds) {
   ds = ds || _brToday();
   return ALL_BRANCHES.filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return (!l.setup || ds >= l.setup) && (!l.close || ds <= l.close); });
 }
-// Branches that have started up to a date, including ones that have since closed (dashboards, P&L, history).
+// Branches actually TRADING on a date: opened and not yet closed. Nothing is counted for a branch before
+// it opens (Haïdi, 2026-12-18: "don't count anything for OX till it's open") — no stock alerts, low-stock
+// notices, schedule/attendance checks, dashboards or P&L. Entry pickers still offer it (setup costs).
+// To open OX, set BRANCH_LIFECYCLE.ox.open to its first trading day.
+function tradingBranches(ds) {
+  ds = ds || _brToday();
+  return ALL_BRANCHES.filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return (!l.open || ds >= l.open) && (!l.setup || ds >= l.setup) && (!l.close || ds <= l.close); });
+}
+function isTradingBranch(b, ds) { return tradingBranches(ds).includes(canonBranch(b)); }
+// Branches that have OPENED up to a date, including ones that have since closed (dashboards, P&L, history).
 function reportBranches(ds) {
   ds = ds || _brToday();
-  return shownBranches(ALL_BRANCHES).filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return !l.setup || ds >= l.setup; });
+  return shownBranches(ALL_BRANCHES).filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return (!l.setup || ds >= l.setup) && (!l.open || ds >= l.open); });
 }
 // True when the branch is not trading on that date (before opening or after closing).
 function branchOutsideLifecycle(branch, ds) {
@@ -3463,8 +3472,10 @@ async function _invAlertsMergeDoc() {
   // and only from the last 30 days — that also keeps the "recently auto-resolved" marker the scan uses.
   const latestDismissed = new Map();
   const DISMISSED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+  const _trading = tradingBranches();
   for (const a of merged) {
     if (!a) continue;
+    if (a.branch && !_trading.includes(canonBranch(a.branch))) continue;   // e.g. OX before it opens
     const key = `${a.type}|${a.item_id}|${a.branch}`;
     if (a.dismissed) {
       const t = Date.parse(a.dismissed_at || a.fired_at || "");
@@ -4892,7 +4903,7 @@ function lowStockItems(branch) {
 // Fire browser notifications for any item that is newly low (not already in alert_log
 // for today). Also writes to state.alert_log.
 function scanAndNotifyLowStock() {
-  const branches = activeBranches();
+  const branches = tradingBranches();
   const today = new Date().toISOString().slice(0,10);
   state.alert_log = state.alert_log || [];
   let dirty = false;
@@ -5511,6 +5522,10 @@ function runEngineAlertScan() {
   const today = localISODate(new Date());
   let dirty = false;
 
+  // Branches that aren't trading (OX before opening) get no alerts at all — drop any that exist.
+  { const _tr = tradingBranches(), n0 = (state.inv_engine_alerts || []).length;
+    state.inv_engine_alerts = (state.inv_engine_alerts || []).filter(a => !a.branch || _tr.includes(canonBranch(a.branch)));
+    if (state.inv_engine_alerts.length !== n0) dirty = true; }
   // Auto-dismiss resolved low-stock/critical alerts when a purchase covers the item
   for (const alert of (state.inv_engine_alerts || [])) {
     if (alert.dismissed) continue;
@@ -5527,7 +5542,7 @@ function runEngineAlertScan() {
     }
   }
 
-  const branches = activeBranches();
+  const branches = tradingBranches();
   const newAlerts = [];
   for (const b of branches) {
     newAlerts.push(...invDetectLowStockAlerts(b, sd, rc));
@@ -7028,7 +7043,7 @@ routes.data_management = function (u) {
 // barista sees the same misses the moment they sign in. Yesterday's stamp / shift close /
 // waste log are final; today's stamp + roster are due now; today's close + waste log from 20:00.
 function headBaristaMissingAlert(u) {
-  const mine = activeBranches().filter(b => !(u.branches || []).length || (u.branches || []).map(x => String(x).toLowerCase()).includes(b));
+  const mine = tradingBranches().filter(b => !(u.branches || []).length || (u.branches || []).map(x => String(x).toLowerCase()).includes(b));
   const now = new Date();
   const today = localISODate(now);
   const yd = new Date(now); yd.setDate(yd.getDate() - 1);
@@ -7399,7 +7414,7 @@ routes.home = function (u) {
   }
   const lowBoth = [
     ...lowStockItems("maadi").map(r => ({...r, _b: "maadi"})),
-    ...activeBranches().filter(b => b !== "maadi").flatMap(b => lowStockItems(b).map(r => ({...r, _b: b}))),
+    ...tradingBranches().filter(b => b !== "maadi").flatMap(b => lowStockItems(b).map(r => ({...r, _b: b}))),
   ];
   if (lowBoth.length) {
     const card = el("div", { class: "card", style: { borderColor: "var(--bad)", marginTop: "16px" } });
@@ -9146,7 +9161,7 @@ routes.snapshot_new = function (u) {
 // ---------------- Inventory status (per branch) ----------------
 function invStatusBranches(u) {
   const all = !u || u.role === "owner" || u.role === "accountant";
-  return activeBranches().filter(b => all || (u.branches || []).includes(b));
+  return tradingBranches().filter(b => all || (u.branches || []).includes(b));
 }
 // Last physical count for a branch: latest snapshot taken FOR that branch (snapshots also carry
 // over other branches' values, so we go by snapshot.branch, not by entries).
@@ -14687,7 +14702,7 @@ function annualLeaveOverage(uid, month, salary) {
 const SCHEDULE_RULES_START = "2026-10-11";
 function _schedBranches(user) {
   const b = (user.branches || []).map(x => String(x).toLowerCase()).filter(x => allBranches().includes(x));
-  return b.length ? b : activeBranches();
+  return b.length ? b : tradingBranches();
 }
 function scheduleDayOffs(uid, month) {
   const user = (state.users || []).find(x => x.id === uid);
