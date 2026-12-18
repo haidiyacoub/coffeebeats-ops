@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261217-530 -->
+<!-- CB_BUILD:20261218-067 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261217-530";
+  var BUILD = "20261218-067";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -3457,15 +3457,26 @@ async function _invAlertsMergeDoc() {
   const merged = _mergeArrays(state.inv_engine_alerts, remote.inv_engine_alerts);
 
   const latest = new Map();
-  const dismissed = [];
+  // Dismissed alerts are history only. Keeping every one let an alert that fired → auto-resolved →
+  // fired again on each scan (OX Full Cream Milk: 521 copies) push this doc past Firestore's 1 MB
+  // limit and stop ALL syncing (2026-12-18). Keep just the latest dismissed per (type, item, branch),
+  // and only from the last 30 days — that also keeps the "recently auto-resolved" marker the scan uses.
+  const latestDismissed = new Map();
+  const DISMISSED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
   for (const a of merged) {
     if (!a) continue;
-    if (a.dismissed) { dismissed.push(a); continue; }
     const key = `${a.type}|${a.item_id}|${a.branch}`;
+    if (a.dismissed) {
+      const t = Date.parse(a.dismissed_at || a.fired_at || "");
+      if (isFinite(t) && Date.now() - t > DISMISSED_KEEP_MS) continue;
+      const prev = latestDismissed.get(key);
+      if (!prev || String(a.dismissed_at || "") > String(prev.dismissed_at || "")) latestDismissed.set(key, a);
+      continue;
+    }
     const prev = latest.get(key);
     if (!prev || String(a.fired_at || "") > String(prev.fired_at || "")) latest.set(key, a);
   }
-  const collapsed = [...dismissed, ...latest.values()];
+  const collapsed = [...latestDismissed.values(), ...latest.values()];
   // Keep local state in sync with what we just decided is canonical, so the in-memory
   // alert list (and the notification badge count) reflects the collapse immediately
   // instead of waiting on a subsequent pull.
@@ -5533,7 +5544,15 @@ function runEngineAlertScan() {
   // caused permanent sync failure — this keeps the array bounded by (branch × item × type)
   // instead of growing without limit.
   state.inv_engine_alerts = state.inv_engine_alerts || [];
+  // A purchase just auto-resolved this (type, item, branch): give stock time to catch up instead of
+  // firing a fresh alert on the very next scan (that loop created thousands of alerts — 2026-12-18).
+  const AUTO_RESOLVE_QUIET_MS = 3 * 24 * 60 * 60 * 1000;
+  const _recentlyAutoResolved = (a) => (a.type === "low_stock" || a.type === "supplier_delay")   // never silence critical
+    && state.inv_engine_alerts.some(e => e.dismissed && e.dismissed_by_id === "system"
+    && e.type === a.type && e.item_id === a.item_id && e.branch === a.branch
+    && Date.now() - Date.parse(e.dismissed_at || "") < AUTO_RESOLVE_QUIET_MS);
   for (const a of newAlerts) {
+    if (_recentlyAutoResolved(a)) continue;
     const existing = state.inv_engine_alerts.find(e =>
       !e.dismissed && e.type === a.type && e.item_id === a.item_id && e.branch === a.branch
     );
@@ -5566,7 +5585,7 @@ function runEngineAlertScan() {
   // Prune old dismissed alerts so this chunk doesn't grow forever (it was pushing
   // inv_engine toward Firestore's 1 MB doc limit before being split into its own chunk).
   // Resolved alerts have no ongoing value beyond a short lookback window.
-  const PRUNE_DISMISSED_AFTER_DAYS = 90;
+  const PRUNE_DISMISSED_AFTER_DAYS = 30;
   const cutoff = Date.now() - PRUNE_DISMISSED_AFTER_DAYS * 24 * 60 * 60 * 1000;
   const before = (state.inv_engine_alerts || []).length;
   state.inv_engine_alerts = (state.inv_engine_alerts || []).filter(a => {
