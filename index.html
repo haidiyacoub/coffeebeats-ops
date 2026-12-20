@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261220-822 -->
+<!-- CB_BUILD:20261220-823 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261220-822";
+  var BUILD = "20261220-823";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -887,7 +887,7 @@ const toast = (msg, kind="") => {
 const BRANCH_LIFECYCLE = {
   maadi: {},
   zawya: { close: "2026-11-23" },
-  ox:    { setup: "2026-11-11", open: "2099-12-31" }  // placeholder: OX not operational until Haïdi says so
+  ox:    { setup: "2026-11-11", open: "2026-12-23" }  // Haïdi 2026-12-19: OX soft-opens Wed 23 Dec 2026 — counted from that day
 };
 const ALL_BRANCHES = ["maadi", "ox", "zawya"];
 const BRANCH_LABELS = { maadi: "Maadi", zawya: "Zawya (archive)", ox: "OX", events: "🎪 Events" };
@@ -922,10 +922,19 @@ function activeBranches(ds) {
   ds = ds || _brToday();
   return ALL_BRANCHES.filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return (!l.setup || ds >= l.setup) && (!l.close || ds <= l.close); });
 }
-// Branches that have started up to a date, including ones that have since closed (dashboards, P&L, history).
+// Branches actually TRADING on a date: opened and not yet closed. Nothing is counted for a branch before
+// it opens (Haïdi, 2026-12-18: "don't count anything for OX till it's open") — no stock alerts, low-stock
+// notices, schedule/attendance checks, dashboards or P&L. Entry pickers still offer it (setup costs).
+// To open OX, set BRANCH_LIFECYCLE.ox.open to its first trading day.
+function tradingBranches(ds) {
+  ds = ds || _brToday();
+  return ALL_BRANCHES.filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return (!l.open || ds >= l.open) && (!l.setup || ds >= l.setup) && (!l.close || ds <= l.close); });
+}
+function isTradingBranch(b, ds) { return tradingBranches(ds).includes(canonBranch(b)); }
+// Branches that have OPENED up to a date, including ones that have since closed (dashboards, P&L, history).
 function reportBranches(ds) {
   ds = ds || _brToday();
-  return shownBranches(ALL_BRANCHES).filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return !l.setup || ds >= l.setup; });
+  return shownBranches(ALL_BRANCHES).filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return (!l.setup || ds >= l.setup) && (!l.open || ds >= l.open); });
 }
 // True when the branch is not trading on that date (before opening or after closing).
 function branchOutsideLifecycle(branch, ds) {
@@ -2107,7 +2116,7 @@ let _pullPendingAfterFlush = false;
 const STATE_CHUNKS = {
   config:        ["settings", "salary_config", "hb_incentive_config", "hb_recipe_order", "gcal_api_key", "events_config", "om_overrides", "om_ar_overrides", "blocked_feedback_ids", "cp_staff_links"],
   menu_data:     ["menu"],
-  users_items:   ["items", "purchase_units", "inventory_alerts", "suppliers"],
+  users_items:   ["items", "purchase_units", "inventory_alerts", "suppliers", "supplier_aliases"],
   recipes:       ["handbook_recipes"],   // split out — can be large with BOM data
   waste:         ["waste", "deleted_waste", "stock_adjustments", "stock_setpoints_done", "event_consumption"],
   purchases:     ["purchases", "petty_cash", "bank_ledger", "owner_account", "deleted_purchases", "maadi_cash_log", "zawya_cash_received"],
@@ -3476,15 +3485,28 @@ async function _invAlertsMergeDoc() {
   const merged = _mergeArrays(state.inv_engine_alerts, remote.inv_engine_alerts);
 
   const latest = new Map();
-  const dismissed = [];
+  // Dismissed alerts are history only. Keeping every one let an alert that fired → auto-resolved →
+  // fired again on each scan (OX Full Cream Milk: 521 copies) push this doc past Firestore's 1 MB
+  // limit and stop ALL syncing (2026-12-18). Keep just the latest dismissed per (type, item, branch),
+  // and only from the last 30 days — that also keeps the "recently auto-resolved" marker the scan uses.
+  const latestDismissed = new Map();
+  const DISMISSED_KEEP_MS = 30 * 24 * 60 * 60 * 1000;
+  const _trading = tradingBranches();
   for (const a of merged) {
     if (!a) continue;
-    if (a.dismissed) { dismissed.push(a); continue; }
+    if (a.branch && !_trading.includes(canonBranch(a.branch))) continue;   // e.g. OX before it opens
     const key = `${a.type}|${a.item_id}|${a.branch}`;
+    if (a.dismissed) {
+      const t = Date.parse(a.dismissed_at || a.fired_at || "");
+      if (isFinite(t) && Date.now() - t > DISMISSED_KEEP_MS) continue;
+      const prev = latestDismissed.get(key);
+      if (!prev || String(a.dismissed_at || "") > String(prev.dismissed_at || "")) latestDismissed.set(key, a);
+      continue;
+    }
     const prev = latest.get(key);
     if (!prev || String(a.fired_at || "") > String(prev.fired_at || "")) latest.set(key, a);
   }
-  const collapsed = [...dismissed, ...latest.values()];
+  const collapsed = [...latestDismissed.values(), ...latest.values()];
   // Keep local state in sync with what we just decided is canonical, so the in-memory
   // alert list (and the notification badge count) reflects the collapse immediately
   // instead of waiting on a subsequent pull.
@@ -4900,7 +4922,7 @@ function lowStockItems(branch) {
 // Fire browser notifications for any item that is newly low (not already in alert_log
 // for today). Also writes to state.alert_log.
 function scanAndNotifyLowStock() {
-  const branches = activeBranches();
+  const branches = tradingBranches();
   const today = new Date().toISOString().slice(0,10);
   state.alert_log = state.alert_log || [];
   let dirty = false;
@@ -5644,6 +5666,10 @@ function runEngineAlertScan() {
   const today = localISODate(new Date());
   let dirty = false;
 
+  // Branches that aren't trading (OX before opening) get no alerts at all — drop any that exist.
+  { const _tr = tradingBranches(), n0 = (state.inv_engine_alerts || []).length;
+    state.inv_engine_alerts = (state.inv_engine_alerts || []).filter(a => !a.branch || _tr.includes(canonBranch(a.branch)));
+    if (state.inv_engine_alerts.length !== n0) dirty = true; }
   // Auto-dismiss resolved low-stock/critical alerts when a purchase covers the item
   for (const alert of (state.inv_engine_alerts || [])) {
     if (alert.dismissed) continue;
@@ -5660,7 +5686,7 @@ function runEngineAlertScan() {
     }
   }
 
-  const branches = activeBranches();
+  const branches = tradingBranches();
   const newAlerts = [];
   for (const b of branches) {
     newAlerts.push(...invDetectLowStockAlerts(b, sd, rc));
@@ -5677,7 +5703,15 @@ function runEngineAlertScan() {
   // caused permanent sync failure — this keeps the array bounded by (branch × item × type)
   // instead of growing without limit.
   state.inv_engine_alerts = state.inv_engine_alerts || [];
+  // A purchase just auto-resolved this (type, item, branch): give stock time to catch up instead of
+  // firing a fresh alert on the very next scan (that loop created thousands of alerts — 2026-12-18).
+  const AUTO_RESOLVE_QUIET_MS = 3 * 24 * 60 * 60 * 1000;
+  const _recentlyAutoResolved = (a) => (a.type === "low_stock" || a.type === "supplier_delay")   // never silence critical
+    && state.inv_engine_alerts.some(e => e.dismissed && e.dismissed_by_id === "system"
+    && e.type === a.type && e.item_id === a.item_id && e.branch === a.branch
+    && Date.now() - Date.parse(e.dismissed_at || "") < AUTO_RESOLVE_QUIET_MS);
   for (const a of newAlerts) {
+    if (_recentlyAutoResolved(a)) continue;
     const existing = state.inv_engine_alerts.find(e =>
       !e.dismissed && e.type === a.type && e.item_id === a.item_id && e.branch === a.branch
     );
@@ -5710,7 +5744,7 @@ function runEngineAlertScan() {
   // Prune old dismissed alerts so this chunk doesn't grow forever (it was pushing
   // inv_engine toward Firestore's 1 MB doc limit before being split into its own chunk).
   // Resolved alerts have no ongoing value beyond a short lookback window.
-  const PRUNE_DISMISSED_AFTER_DAYS = 90;
+  const PRUNE_DISMISSED_AFTER_DAYS = 30;
   const cutoff = Date.now() - PRUNE_DISMISSED_AFTER_DAYS * 24 * 60 * 60 * 1000;
   const before = (state.inv_engine_alerts || []).length;
   state.inv_engine_alerts = (state.inv_engine_alerts || []).filter(a => {
@@ -6130,6 +6164,87 @@ function overheadEventField(o) {
 // ---- Duplicate guard (all entry forms) ----------------------------------------------------------
 // Returns true — and warns on screen — when a live record already matches, so the caller must not save.
 const _dk = (v) => String(v ?? "").trim().toLowerCase().replace(/\s+/g, " ");
+// Fuzzy text match for duplicate checks (Haïdi, 2026-12-17): changing a letter, a space, a hamza,
+// ة/ه, ى/ي, diacritics or punctuation does NOT make an entry new. Only a genuinely different text does.
+const _normTxt = (v) => String(v ?? "").toLowerCase()
+  .replace(/[\u064B-\u0652\u0670\u0640]/g, "")              // harakat, dagger alef, tatweel
+  .replace(/[أإآٱ]/g, "ا").replace(/ى/g, "ي").replace(/ة/g, "ه").replace(/ؤ/g, "و").replace(/ئ/g, "ي")
+  .replace(/[^\p{L}\p{N}]+/gu, "");                          // spaces, punctuation, emoji
+function _lev(a, b) {
+  const m = a.length, n = b.length; if (!m) return n; if (!n) return m;
+  let prev = Array.from({ length: n + 1 }, (_, j) => j);
+  for (let i = 1; i <= m; i++) {
+    const cur = [i];
+    for (let j = 1; j <= n; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return prev[n];
+}
+function similarText(a, b) {
+  a = _normTxt(a); b = _normTxt(b);
+  if (a === b) return true;
+  if (!a || !b) return false;
+  if (Math.min(a.length, b.length) >= 4 && (a.includes(b) || b.includes(a))) return true;
+  return _lev(a, b) <= Math.max(1, Math.floor(Math.max(a.length, b.length) * 0.2));
+}
+// Two purchases carry the same items: inventory lines by exact item, "Other" lines by a similar title.
+function samePurchaseLines(a, b) {
+  a = a || []; b = b || [];
+  if (a.length !== b.length) return false;
+  const used = new Set();
+  return a.every(x => {
+    const j = b.findIndex((y, k) => !used.has(k) && ((x.inv_item_id || y.inv_item_id)
+      ? x.inv_item_id === y.inv_item_id
+      : similarText(x.description || x.item_name, y.description || y.item_name)));
+    if (j < 0) return false;
+    used.add(j); return true;
+  });
+}
+// ---- Supplier name directory (Haïdi, 2026-12-17) ----------------------------------------------
+// One supplier, many spellings: كوانتا / شركة كوانتا / Quanta are the same company. Used by the purchase
+// duplicate check and as suggestions in the Supplier box. Seeded below; owner + head barista add / edit
+// spellings on the Supplier List screen (state.supplier_aliases overrides the seed by id).
+const SUPPLIER_NAME_SEED = [
+  { id: "sn_quanta",     name: "Quanta",        aliases: ["كوانتا", "شركة كوانتا"] },
+  { id: "sn_jet",        name: "Jet",           aliases: ["جيت", "شركة جيت", "شركة Jet"] },
+  { id: "sn_ritual",     name: "Ritual",        aliases: ["Rituals", "ريتوال", "شركة ريتوال"] },
+  { id: "sn_lamar",      name: "Lamar",         aliases: ["لمار", "شركة لمار", "لبن لمار"] },
+  { id: "sn_dina",       name: "Dina Farms",    aliases: ["مزارع دينا", "لبن مزارع دينا"] },
+  { id: "sn_heim",       name: "Heim Foods",    aliases: ["هايم", "هايم فودز"] },
+  { id: "sn_biovana",    name: "Puvana",        aliases: ["بوفانا", "شركة بوفانا", "مياه بوفانا", "بيوفانا", "شركة بيوفانا", "مياه بيوفانا"] },
+  { id: "sn_juhayna",    name: "Juhayna",       aliases: ["جهينه", "لبن جهينه"] },
+  { id: "sn_panda",      name: "Panda",         aliases: ["بنده", "ماركت بنده", "سوبر ماركت بنده"] },
+  { id: "sn_gomla",      name: "Beit El Gomla", aliases: ["بيت الجمله", "سوبر ماركت بيت الجمله"] },
+  { id: "sn_sakr",       name: "El Sakr",       aliases: ["صقر", "شركة صقر"] },
+  { id: "sn_uber",       name: "Uber",          aliases: ["اوبر"] },
+  { id: "sn_abuauf",     name: "Abu Auf",       aliases: ["ابو عوف", "ابوعوف"] },
+  { id: "sn_solo",       name: "Solo",          aliases: ["صولو", "شركة صولو"] },
+  { id: "sn_raya",       name: "Raya Market",   aliases: ["رايه ماركت", "سوبر ماركت رايه"] },
+  { id: "sn_abdelmaboud",name: "Abdel Maboud",  aliases: ["عبدالمعبود", "بن عبدالمعبود"] },
+];
+function supplierDirectory() {
+  const byId = new Map(SUPPLIER_NAME_SEED.map(x => [x.id, x]));
+  for (const x of (state.supplier_aliases || [])) { if (x.deleted) byId.delete(x.id); else byId.set(x.id, x); }
+  return [...byId.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+// Which directory supplier a typed name belongs to ("" = unknown). A spelling at the START of the
+// text wins ("اوبر توصيل من شركة ريتوال" is Uber, not Ritual); otherwise the longest one inside it
+// ("مياه بيوفانا" → Biovana). Spellings are compared loosely (hamza, ة/ه, spaces…).
+function supplierKey(text) {
+  const t = _normTxt(text); if (!t) return "";
+  let best = "", bestStart = false, bestLen = 0;
+  for (const sp of supplierDirectory()) for (const a of [sp.name, ...(sp.aliases || [])]) {
+    const n = _normTxt(a); if (n.length < 3) continue;
+    const start = t.startsWith(n);
+    if (!start && !t.includes(n)) continue;
+    if ((start && !bestStart) || (start === bestStart && n.length > bestLen)) { best = sp.id; bestStart = start; bestLen = n.length; }
+  }
+  return best;
+}
+function sameSupplier(a, b) {
+  const ka = supplierKey(a), kb = supplierKey(b);
+  return (ka && kb) ? ka === kb : similarText(a, b);
+}
 function dupWarn(hit) {
   const who = hit && (hit.by_name || hit.created_by_name || hit.requested_by_name || hit.author_name);
   const at = hit && (hit.at || hit.created_at || hit.requested_at);
@@ -6964,7 +7079,8 @@ routes.data_management = function (u) {
     for (const x of shown) {
       const r = x.record;
       const rowActions = el("div", { style: { display: "flex", gap: "4px" } });
-      rowActions.appendChild(el("button", {
+      // Penalties are owner-only (Haïdi, 2026-12-15): a head barista could otherwise zero one out here.
+      if (canManage || x.type.key !== "penalties") rowActions.appendChild(el("button", {
         class: "btn ghost", style: { width: "auto" },
         title: T("Edit","تعديل"),
         onClick: () => {
@@ -7071,7 +7187,7 @@ routes.data_management = function (u) {
 // barista sees the same misses the moment they sign in. Yesterday's stamp / shift close /
 // waste log are final; today's stamp + roster are due now; today's close + waste log from 20:00.
 function headBaristaMissingAlert(u) {
-  const mine = activeBranches().filter(b => !(u.branches || []).length || (u.branches || []).map(x => String(x).toLowerCase()).includes(b));
+  const mine = tradingBranches().filter(b => !(u.branches || []).length || (u.branches || []).map(x => String(x).toLowerCase()).includes(b));
   const now = new Date();
   const today = localISODate(now);
   const yd = new Date(now); yd.setDate(yd.getDate() - 1);
@@ -7444,7 +7560,7 @@ routes.home = function (u) {
   }
   const lowBoth = [
     ...lowStockItems("maadi").map(r => ({...r, _b: "maadi"})),
-    ...activeBranches().filter(b => b !== "maadi").flatMap(b => lowStockItems(b).map(r => ({...r, _b: b}))),
+    ...tradingBranches().filter(b => b !== "maadi").flatMap(b => lowStockItems(b).map(r => ({...r, _b: b}))),
   ];
   if (lowBoth.length) {
     const card = el("div", { class: "card", style: { borderColor: "var(--bad)", marginTop: "16px" } });
@@ -9191,7 +9307,7 @@ routes.snapshot_new = function (u) {
 // ---------------- Inventory status (per branch) ----------------
 function invStatusBranches(u) {
   const all = !u || u.role === "owner" || u.role === "accountant";
-  return activeBranches().filter(b => all || (u.branches || []).includes(b));
+  return tradingBranches().filter(b => all || (u.branches || []).includes(b));
 }
 // Last physical count for a branch: latest snapshot taken FOR that branch (snapshots also carry
 // over other branches' values, so we go by snapshot.branch, not by entries).
@@ -9445,11 +9561,60 @@ routes.reorder_action_list = function (u) {
   return wrap;
 };
 
+// "Supplier names & spellings" card on the Supplier List screen. Owner + head barista add / edit;
+// only the owner removes. Each entry: one name + its other spellings (Arabic, English, شركة …).
+function supplierNamesCard(u) {
+  const card = el("div", { class: "card", style: { marginBottom: "14px" } });
+  const canEdit = u.role === "owner" || u.role === "head_barista";
+  const splitList = (v) => String(v || "").split(/[,،\n]/).map(x => x.trim()).filter(Boolean);
+  const save = (rec) => {
+    state.supplier_aliases = (state.supplier_aliases || []).filter(x => x.id !== rec.id);
+    state.supplier_aliases.push({ ...rec, updated_at: now(), updated_by: currentUser()?.name || "?" });
+    saveState(); draw();
+  };
+  const edit = (sp) => openPrompt({
+    title: sp ? T(`Edit ${sp.name}`, `تعديل ${sp.name}`) : T("Add a supplier","إضافة مورد"),
+    fields: [
+      { key: "name", label: T("Supplier name","اسم المورد"), type: "text", value: sp ? sp.name : "", required: true },
+      { key: "aliases", label: T("Other spellings — separate with commas (e.g. كوانتا, شركة كوانتا)","طرق كتابة أخرى — افصل بينها بفاصلة (مثال: كوانتا، شركة كوانتا)"), type: "text", value: sp ? (sp.aliases || []).join("، ") : "" },
+    ],
+    onSubmit: (vals) => {
+      const name = String(vals.name || "").trim(); if (!name) return;
+      const clash = supplierDirectory().find(x => (!sp || x.id !== sp.id) && [x.name, ...(x.aliases || [])].some(a => similarText(a, name)));
+      if (clash) { toast(T(`"${name}" is already listed as ${clash.name}`, `"${name}" مسجّل بالفعل باسم ${clash.name}`), "error"); return; }
+      save({ id: sp ? sp.id : "sn_" + uuid().slice(0, 8), name, aliases: splitList(vals.aliases).filter(a => !similarText(a, name)) });
+      toast(T("Saved","تم الحفظ"));
+    },
+  });
+  function draw() {
+    card.innerHTML = "";
+    card.appendChild(el("div", { style: { fontWeight: "700" } }, T("🏷 Supplier names & spellings","🏷 أسماء الموردين وطرق كتابتها")));
+    card.appendChild(el("div", { class: "muted small", style: { margin: "2px 0 8px" } },
+      T("One supplier, all the ways it gets typed. Purchases from any of these spellings count as the same supplier when checking for duplicates.",
+        "مورد واحد بكل طرق كتابته. أي مشتريات بأي من هذه الأسماء تُعتبر نفس المورد عند فحص التكرار.")));
+    for (const sp of supplierDirectory()) {
+      const row = el("div", { class: "kv", style: { alignItems: "center" } }, [
+        el("div", { class: "k" }, [el("div", {}, sp.name), el("div", { class: "muted small" }, (sp.aliases || []).join(" · ") || "—")]),
+      ]);
+      if (canEdit) row.appendChild(el("button", { class: "btn ghost", style: { width: "auto" }, onClick: () => edit(sp) }, "✎"));
+      if (u.role === "owner") row.appendChild(el("button", { class: "btn ghost", style: { width: "auto", color: "var(--bad)" }, onClick: () => {
+        if (!confirm(T(`Remove ${sp.name} from the list?`, `حذف ${sp.name} من القائمة؟`))) return;
+        save({ id: sp.id, name: sp.name, aliases: [], deleted: true });
+      } }, "🗑"));
+      card.appendChild(row);
+    }
+    if (canEdit) card.appendChild(el("button", { class: "btn secondary", style: { marginTop: "8px" }, onClick: () => edit(null) }, T("➕ Add supplier","➕ إضافة مورد")));
+  }
+  draw();
+  return card;
+}
+
 routes.supplier_list = function (u) {
   const wrap = el("div", {});
   wrap.appendChild(header(T("Supplier List","قائمة الموردين"), T("Assign suppliers to inventory items. Baristas see this when a reorder alert fires.","عيّن موردين لأصناف المخزون. يراها البريستا عند إطلاق تنبيه إعادة طلب.")));
 
   state.suppliers = state.suppliers || {};
+  wrap.appendChild(supplierNamesCard(u));
 
   const INV_CATS_SL = [
     { value: "coffee-beans", label: "Coffee Beans" }, { value: "milk",         label: "Milk" },
@@ -10450,6 +10615,10 @@ routes.purchase_new = function (u) {
     form.appendChild(el("label", {}, T("Supplier","المورد")));
     const sInput = el("input", { type:"text", value: supplier, placeholder: T("e.g. Beano's, Juhayna, Ahmad Tea","مثال: بينوز، جهينة، أحمد تي") });
     sInput.addEventListener("input", () => supplier = sInput.value);
+    // Suggest the directory names so the same supplier is typed the same way every time.
+    sInput.setAttribute("list", "cb_supplier_names");
+    form.appendChild(el("datalist", { id: "cb_supplier_names" },
+      supplierDirectory().flatMap(sp => [sp.name, ...(sp.aliases || []).slice(0, 1)]).map(n => el("option", { value: n }))));
     sInput.addEventListener("change", () => {   // supplier decides substitute vs default pack: re-apply to lines still on the default pack
       let moved = false;
       for (const l of lines) {
@@ -10862,8 +11031,12 @@ routes.purchase_new = function (u) {
       }
     }
 
-    if (dupBlockGrouped(state.purchases, "split_group", "total", total, p => p.date === date && _dk(p.supplier) === _dk(supplier)
-        && (branch === "both" ? !!p.split_group : !p.split_group && p.branch === branch))) return;
+    // Duplicate = same day, branch and total, a similar supplier name AND the same items (Haïdi, 2026-12-17).
+    // Same total alone is not enough: Almond ×2 = 315 and Coconut ×2 = 315 from كوانتا are two receipts.
+    // Titles are compared loosely, so retyping one with a letter changed is still caught.
+    if (dupBlockGrouped(state.purchases, "split_group", "total", total, p => p.date === date && sameSupplier(p.supplier, supplier)
+        && (branch === "both" ? !!p.split_group : !p.split_group && p.branch === branch)
+        && samePurchaseLines(lines, p.lines))) return;
     if (branch === "both") {
       // Split the shared cost into two linked purchases whose totals sum exactly.
       const zPct = Math.min(100, Math.max(0, Number(splitZawyaPct) || 0));
@@ -12970,6 +13143,10 @@ routes.penalties = function (u) {
   state.deleted_penalties   = state.deleted_penalties   || [];
 
   const canEnter = (u.role === "owner" || u.role === "head_barista");
+  // Only the owner may edit or delete a penalty, or clear the penalty trash (Haïdi, 2026-12-15):
+  // head baristas were deleting penalties, including their own. They can still RECORD penalties
+  // and restore deleted ones.
+  const canManagePen = u.role === "owner";
 
   const btnRow = el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap" } });
   if (canEnter) {
@@ -13065,7 +13242,7 @@ routes.penalties = function (u) {
       ]),
       el("div", { class: "v" }, money(r.amount)),
     ]);
-    if (canEnter) {
+    if (canManagePen) {
       row.appendChild(el("button", {
         class: "btn ghost",
         style: { marginLeft: "8px" },
@@ -13213,7 +13390,7 @@ routes.penalties = function (u) {
           }, T("↩ Restore","↩ استعادة")),
         ]));
       }
-      if (canEnter) {
+      if (canManagePen) {
         trash.appendChild(el("button", {
           class: "btn ghost",
           style: { marginTop: "8px", color: "var(--bad)" },
@@ -14664,7 +14841,7 @@ function annualLeaveOverage(uid, month, salary) {
 const SCHEDULE_RULES_START = "2026-10-11";
 function _schedBranches(user) {
   const b = (user.branches || []).map(x => String(x).toLowerCase()).filter(x => allBranches().includes(x));
-  return b.length ? b : activeBranches();
+  return b.length ? b : tradingBranches();
 }
 function scheduleDayOffs(uid, month) {
   const user = (state.users || []).find(x => x.id === uid);
