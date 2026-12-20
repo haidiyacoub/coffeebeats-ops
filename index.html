@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261218-068 -->
+<!-- CB_BUILD:20261220-823 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261218-068";
+  var BUILD = "20261220-823";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -1554,10 +1554,29 @@ function migrateState(s) {
   s.penalties      = s.penalties      || [];
   s.maadi_deposits = s.maadi_deposits || [];
   s.zawya_cash_received = s.zawya_cash_received || []; // payments Zawya hands over for a sales month — [{id,month,amount,date,note,by,by_name,at}] (see zawyaCashByMonth)
+  // Fresh start December 2026 (Haïdi, 2026-12-20): nothing is carried from November into petty cash.
+  // One clearing row dated 30 Nov for November's closing figure; no bank deposit, no money moved.
+  if (!s._pc_fresh_dec2026_v1 && (s.petty_cash || []).some(p => String(p.date || "") < "2026-12-01")) {
+    if (!s.petty_cash.some(p => p.id === "pc_fresh_start_202612")) {
+      s.petty_cash.push({ id: "pc_fresh_start_202612", branch: "pool", date: "2026-11-30", type: "adjustment",
+        amount: -2647.07, balance_after: 0, ref: "manual_zero", by: "system", by_name: "Haïdi",
+        at: "2026-11-30T23:59:00.000Z", note: "Fresh start — nothing carried into December" });
+    }
+    s._pc_fresh_dec2026_v1 = true;
+  }
   s.maadi_cash_log = s.maadi_cash_log || []; // manual Maadi sales-cash movements — [{id,type:"in"|"out"|"count",amount,date,note,by,by_name,at}] (see maadiCashLedger)
   // Fresh start 2026-10-26: Maadi drawer counts from 0 (the 5,000 top-up went to PETTY cash, not the drawer).
   // An earlier build wrote an opening 5,000 row here by mistake — drop it.
   s.maadi_cash_log = s.maadi_cash_log.filter(m => m.id !== "maadi_cash_open_20261026");
+  // November cash out of the Maadi drawer (Haïdi, 2026-12-20): after the 17 Dec deposit only the shift
+  // closes that followed it are in the drawer. Dated just after that deposit so the balance never dips.
+  if (!s._maadi_nov_removed_v1 && (s.maadi_deposits || []).some(d => d.date === "2026-12-17" && Number(d.amount) === 4050)) {
+    if (!s.maadi_cash_log.some(m => m.id === "maadi_nov_cash_removed")) {
+      s.maadi_cash_log.push({ id: "maadi_nov_cash_removed", type: "out", amount: 1715.05, date: "2026-12-17",
+        note: "November cash removed", by: "system", by_name: "Haïdi", at: "2026-12-17T12:00:00.000Z" });
+    }
+    s._maadi_nov_removed_v1 = true;
+  }
   s.overheads     = s.overheads     || [];
   // One-time (2026-12-13): owner unlinked the 2 Dec electricity bill from CB - Bazar Baladi but the link stayed.
   // Skipped if the record was edited after that attempt, so a later deliberate re-tag is kept.
@@ -5089,37 +5108,162 @@ function scanCashDepositPenalties() {
   );
 }
 
-// ── Petty cash: fresh start every month ───────────────────────────────────────
-// Petty cash is meant to reset to zero on the 1st of each month. When a new month
-// begins and cash is still sitting in either branch's float, the head barista
-// (Budget & Inventory Manager) is notified once to bank it, and a banner appears
-// on the Petty Cash screen with a "Deposit & start fresh" button. If nothing is
-// left over, the new month is simply marked as started — no action needed.
+// ── Every month starts fresh ──────────────────────────────────────────────────
+// Once a month is over, whatever it left in petty cash / the Maadi drawer must be
+// deposited. Derived from the ledgers (nothing extra stored): last month's closing
+// balance, minus what has been deposited since, never more than is there now.
+function monthLeftovers() {
+  const first = localISODate(new Date()).slice(0, 7) + "-01";
+  const [y, m] = first.split("-").map(Number);
+  const lastDay = localISODate(new Date(y, m - 1, 0)); // last day of previous month
+  const round = n => Math.round(n * 100) / 100;
+
+  let pettyClose = 0, pettyBanked = 0;
+  for (const p of (state.petty_cash || []).filter(notTest)) {
+    if (String(p.date || "") < first) pettyClose += Number(p.amount) || 0;
+    else if (p.type === "month_end_deposit" || p.ref === "manual_zero") pettyBanked -= Number(p.amount) || 0;
+  }
+  // Monthly closing starts with December 2026; November and earlier were cleared (Haïdi, 2026-12-20).
+  if (lastDay < "2026-12-01") return { ym: lastDay.slice(0, 7), lastDay, petty: 0, drawer: 0, total: 0 };
+  const petty = round(Math.max(0, Math.min(pettyClose - pettyBanked, pettyCashBalance())));
+
+  const { rows, balance } = maadiCashLedger();
+  let drawerClose = 0, drawerOut = 0;
+  for (const r of rows) {
+    if (String(r.date || "") < first) drawerClose = r.running_balance;
+    else if (r.kind === "deposit") drawerOut -= r.amount;
+  }
+  const drawer = round(Math.max(0, Math.min(drawerClose - drawerOut, balance)));
+
+  return { ym: lastDay.slice(0, 7), lastDay, petty, drawer, total: round(petty + drawer) };
+}
+
+// Bank last month's petty-cash leftover. The petty-cash row is dated on the last day
+// of that month (so the month closes and the new one starts clean); the bank deposit
+// carries the day the money was actually deposited.
+function bankPettyLeftover() {
+  const lo = monthLeftovers();
+  if (lo.petty <= 0) return;
+  openPrompt({
+    title: T(`Deposit ${money(lo.petty)} left from ${fmtYm(lo.ym)}`, `إيداع ${money(lo.petty)} المتبقي من ${fmtYm(lo.ym)}`),
+    fields: [
+      { key: "date", label: T("Deposit date","تاريخ الإيداع"), type: "date", value: localISODate(new Date()) },
+      { key: "note", label: T("Note / slip ref","ملاحظة / رقم الإيصال"), type: "text", value: "" },
+    ],
+    onSubmit: (vals) => {
+      const now = monthLeftovers(); // another device may have banked it meanwhile
+      if (now.petty <= 0) { toast(T("Already deposited","تم الإيداع بالفعل")); return render(); }
+      const s = stamp(), pcId = uuid();
+      const note = `Month-end deposit — ${now.ym} leftover` + (vals.note ? ` (${vals.note})` : "");
+      const test = isTestMode() ? { is_test: true } : {};
+      state.petty_cash.push({ id: pcId, branch: "pool", date: now.lastDay, type: "month_end_deposit",
+        amount: -now.petty, balance_after: pettyCashBalance() - now.petty, ref: "bank_reset", closes_month: now.ym,
+        by: s.by, by_name: s.by_name, at: s.at, note, ...test });
+      state.bank_ledger.push({ id: uuid(), date: vals.date || localISODate(new Date()), amount: now.petty,
+        supplier: "Petty cash deposit", type: "cash_deposit", ref: pcId,
+        by: s.by, by_name: s.by_name, at: s.at, note, ...test });
+      saveState();
+      toast(T(`Deposited ${money(now.petty)} — new month starts fresh`, `أُودِع ${money(now.petty)} — يبدأ الشهر الجديد من الصفر`));
+      render();
+    },
+  });
+}
+
+// The big "deposit last month's cash" note (Home, Petty cash, Maadi cash). It stays
+// until both are deposited.
+function monthLeftoverNote(u) {
+  if (!u || !["owner","accountant","head_barista"].includes(u.role)) return null;
+  const lo = monthLeftovers();
+  if (lo.total < 1) return null;
+  const card = el("div", { class: "card", style: { border: "3px solid var(--bad)", background: "#fff5f5", color: "#1a1a1a", marginTop: "16px", marginBottom: "12px" } });
+  card.appendChild(el("div", { style: { color: "var(--bad)", fontWeight: "800", fontSize: "22px", lineHeight: "1.25" } },
+    T(`🏦 ${fmtYm(lo.ym)} is over — deposit ${money(lo.total)} to start fresh`,
+      `🏦 انتهى ${fmtYm(lo.ym)} — أودِع ${money(lo.total)} لتبدأ من جديد`)));
+  if (lo.petty > 0) card.appendChild(el("div", { style: { fontSize: "16px", fontWeight: "700", marginTop: "8px" } },
+    T(`💵 Petty cash left over: ${money(lo.petty)}`, `💵 المتبقي في العهدة: ${money(lo.petty)}`)));
+  if (lo.drawer > 0) card.appendChild(el("div", { style: { fontSize: "16px", fontWeight: "700", marginTop: "8px" } },
+    T(`💰 Maadi cash left over: ${money(lo.drawer)}`, `💰 المتبقي في درج المعادي: ${money(lo.drawer)}`)));
+  const btns = el("div", { style: { display: "flex", gap: "8px", flexWrap: "wrap", marginTop: "12px" } });
+  if (lo.petty > 0 && u.role !== "accountant") btns.appendChild(el("button", { class: "btn", style: { width: "auto" }, onClick: bankPettyLeftover }, T("💵 Deposit petty cash","💵 إيداع العهدة")));
+  if (lo.drawer > 0 && u.role !== "accountant") btns.appendChild(el("button", { class: "btn", style: { width: "auto" }, onClick: () => go("maadi_deposits") }, T("🏧 Deposit Maadi cash","🏧 إيداع نقدية المعادي")));
+  if (btns.children.length) card.appendChild(btns);
+  return card;
+}
+
 function scanPettyCashMonthReset() {
   const s = state.settings;
-  const month = new Date().toISOString().slice(0, 7);
-  // First run after this feature ships: adopt the current month, fire nothing.
-  if (!s.petty_cash_last_reset_month) { s.petty_cash_last_reset_month = month; saveState(); return; }
-  if (s.petty_cash_last_reset_month >= month) return; // already fresh this month
+  const month = localISODate(new Date()).slice(0, 7);
+  if (s.petty_cash_deposit_notified_month === month) return;
+  const lo = monthLeftovers();
+  if (lo.total < 1) return;
+  notifyLeadershipRole("budget_inventory",
+    "New month — deposit last month's cash",
+    `${lo.ym} is over. Left to deposit: petty cash ${money(lo.petty)} · Maadi cash ${money(lo.drawer)}. Deposit both so ${month} starts fresh.`);
+  s.petty_cash_deposit_notified_month = month;
+  saveState();
+}
 
-  const combined = pettyCashBalance(); // one overall float
-
-  if (combined <= 0) {
-    // Nothing carried over — start the new month clean, silently.
-    s.petty_cash_last_reset_month = month;
-    delete s.petty_cash_deposit_notified_month;
-    saveState();
-    return;
+// One month of petty cash on its own: what went in, what was spent on what, what was left.
+function pettyCashMonthStats(ym) {
+  const purchaseIds = new Set((state.purchases || []).map(x => x.id));
+  const overheadIds = new Set((state.overheads || []).map(x => x.id));
+  const st = { purchases: 0, overheads: 0, other: 0, topups: 0, corrections: 0, banked: 0, cleared: 0, brought: 0, left: 0, drawerPurchases: 0, drawerOverheads: 0 };
+  for (const p of (state.petty_cash || []).filter(notTest)) {
+    const m = String(p.date || "").slice(0, 7), a = Number(p.amount) || 0;
+    if (m < ym) st.brought += a;
+    if (m !== ym) continue;
+    if (p.type === "topup") st.topups += a;
+    else if (p.ref === "manual_zero") st.cleared -= a;
+    else if (p.type === "adjustment") st.corrections += a;
+    else if (p.type === "month_end_deposit") st.banked -= a;
+    else if (p.type === "purchase" || purchaseIds.has(p.ref)) st.purchases -= a;
+    else if (overheadIds.has(p.ref) || String(p.note || "").startsWith("Overhead")) st.overheads -= a;
+    else st.other -= a;
   }
-
-  // Money left over — notify the head barista once for this month.
-  if (s.petty_cash_deposit_notified_month !== month) {
-    notifyLeadershipRole("budget_inventory",
-      "Petty cash — bank last month's balance",
-      `${money(combined)} left in petty cash (OX ${money(zawyaBal)} · Maadi ${money(maadiBal)}). Deposit it at the bank and log it on the Petty Cash screen so ${month} starts at zero.`);
-    s.petty_cash_deposit_notified_month = month;
-    saveState();
+  st.left = st.brought + st.topups + st.corrections - st.purchases - st.overheads - st.other - st.banked - st.cleared;
+  for (const r of maadiCashMovements()) {
+    if (String(r.date || "").slice(0, 7) !== ym) continue;
+    if (r.kind === "purchase") st.drawerPurchases -= r.amount;
+    else if (r.kind === "overhead") st.drawerOverheads -= r.amount;
   }
+  return st;
+}
+function pettyCashMonths() {
+  const set = new Set([localISODate(new Date()).slice(0, 7)]);
+  for (const p of (state.petty_cash || []).filter(notTest)) if (p.date) set.add(String(p.date).slice(0, 7));
+  for (const r of maadiCashMovements()) if (r.date && (r.kind === "purchase" || r.kind === "overhead")) set.add(String(r.date).slice(0, 7));
+  return [...set].sort().reverse();
+}
+function pettyCashMonthCard(ym, onPick) {
+  const st = pettyCashMonthStats(ym);
+  const card = el("div", { class: "card", style: { marginBottom: "12px" } });
+  card.appendChild(el("div", { class: "muted small", style: { textTransform: "uppercase", letterSpacing: "1px", marginBottom: "6px" } }, T("📅 Monthly spending","📅 المصروف الشهري")));
+  const sel = el("select", { style: { marginBottom: "8px" } }, pettyCashMonths().map(m => el("option", { value: m }, fmtYm(m))));
+  sel.value = ym;
+  sel.addEventListener("change", () => onPick(sel.value));
+  card.appendChild(sel);
+  const kv = (k, v, big) => el("div", { class: "kv" }, [
+    el("div", { class: "k", style: big ? { fontWeight: "800" } : {} }, k),
+    el("div", { class: "v", style: big ? { fontWeight: "800", fontSize: "20px" } : { fontWeight: "600" } }, money(v))]);
+  card.appendChild(kv(T("Purchases","المشتريات"), st.purchases));
+  card.appendChild(kv(T("Overheads","المصروفات التشغيلية"), st.overheads));
+  card.appendChild(kv(T("Total purchases + overheads","إجمالي المشتريات + المصروفات"), st.purchases + st.overheads, true));
+  card.appendChild(el("div", { class: "hr" }));
+  if (Math.round(st.brought)) card.appendChild(kv(T("Brought in from earlier months","مرحّل من أشهر سابقة"), st.brought));
+  card.appendChild(kv(T("Topped up","الشحن"), st.topups));
+  if (Math.round(st.other)) card.appendChild(kv(T("Other spending (expenditures, equipment)","مصروفات أخرى (نثرية، أصول)"), st.other));
+  if (Math.round(st.corrections)) card.appendChild(kv(T("Corrections","تصحيحات"), st.corrections));
+  if (Math.round(st.banked)) card.appendChild(kv(T("Deposited to bank","أُودِع في البنك"), st.banked));
+  if (Math.round(st.cleared)) card.appendChild(kv(T("Cleared for fresh start","صُفِّر لبداية جديدة"), st.cleared));
+  card.appendChild(kv(ym === localISODate(new Date()).slice(0, 7) ? T("Left now","المتبقي الآن") : T("Left at month end","المتبقي نهاية الشهر"), st.left));
+  if (st.drawerPurchases || st.drawerOverheads) {
+    card.appendChild(el("div", { class: "hr" }));
+    card.appendChild(el("div", { class: "muted small" }, T("Also paid from the Maadi drawer (not petty cash)","مدفوع أيضاً من درج المعادي (ليس من العهدة)")));
+    card.appendChild(kv(T("Purchases","المشتريات"), st.drawerPurchases));
+    card.appendChild(kv(T("Overheads","المصروفات التشغيلية"), st.drawerOverheads));
+    card.appendChild(kv(T("Total","الإجمالي"), st.drawerPurchases + st.drawerOverheads));
+  }
+  return card;
 }
 
 // Move one branch's whole petty-cash float to the bank: a matching negative petty
@@ -7391,6 +7535,8 @@ routes.home = function (u) {
   try { scanPettyCashMonthReset(); } catch (e) { console.warn(e); }
   try { scanMonthEndCashClose(); } catch (e) { console.warn(e); }
   try { runEngineAlertScan(); } catch (e) { console.warn(e); }
+  const _moNote = monthLeftoverNote(u);
+  if (_moNote) wrap.appendChild(_moNote);
   // ---------- Month-end cash close banner (last day of the month) ----------
   // Head barista (and owner) must empty the Maadi drawer and petty cash before the month ends.
   if (u.role === "head_barista" || u.role === "owner") {
@@ -8011,7 +8157,7 @@ routes.waste_list = function (u) {
   // a user's own just-submitted entry from their own log.
   const mine = state.waste.filter(w => u.role === "owner" || u.role === "accountant" || w.by === u.id || (u.branches||[]).includes(w.branch))
     .sort((a,b) => b.at.localeCompare(a.at)).slice(0, 500);
-  if (mine.length === 0) list.appendChild(el("div", { class: "muted" }, T("No entries yet.","لا توجد سجلات بعد.")));
+  if (mine.length === 0) list.appendChild(el("div", { class: "muted" }, T(`No petty cash entries in ${fmtYm(viewMonth)}.`, `لا توجد قيود عهدة في ${fmtYm(viewMonth)}.`)));
   mine.sort((a, b) => String(a.branch || "").localeCompare(String(b.branch || "")) || b.at.localeCompare(a.at));
   let _lastBranch = null;
   for (const w of mine) {
@@ -11700,25 +11846,15 @@ routes.petty_cash = function (u) {
   // Salaries & penalties live in their own routes — not visible here.
   const canSeeAll = (u.role === "owner" || u.role === "accountant");
 
-  // ---------- New-month reset banner ----------
-  // Petty cash starts each month at zero. If a new month has begun and cash is
-  // still in the floats, show the owner / head barista a prompt to bank it.
-  const _pcMonth      = new Date().toISOString().slice(0, 7);
-  const _pcLastReset  = state.settings.petty_cash_last_reset_month || _pcMonth;
-  const _pcCombined   = pettyCashBalance();
-  const _pcResetDue   = _pcLastReset < _pcMonth && _pcCombined > 0;
-  if (_pcResetDue && ["owner","accountant","head_barista"].includes(u.role)) {
-    const rb = el("div", { class: "card", style: { borderColor: "var(--bad)", background: "rgba(220,53,69,0.06)" } });
-    rb.appendChild(el("div", { style: { color: "var(--bad)", fontWeight: "800", marginBottom: "4px" } },
-      T(`🏦 New month — ${money(_pcCombined)} still in petty cash`, `🏦 شهر جديد — ${money(_pcCombined)} ما زالت في العهدة`)));
-    rb.appendChild(el("div", { class: "muted small" },
-      T(`Deposit last month's leftover cash at the bank, then reset so ${_pcMonth} starts at zero.`,
-        `أودِع نقدية الشهر الماضي المتبقية في البنك ثم صفّر الرصيد ليبدأ ${_pcMonth} من الصفر.`)));
-    if (u.role === "owner" || u.role === "head_barista") {
-      rb.appendChild(el("button", { class: "btn", style: { marginTop: "10px" }, onClick: () => promptMonthReset() },
-        T("🏦 Deposit & start fresh","🏦 إيداع وبدء جديد")));
-    }
-    wrap.appendChild(rb);
+  const _pcMonth = localISODate(new Date()).slice(0, 7);
+  const _pcNote = monthLeftoverNote(u);
+  if (_pcNote) wrap.appendChild(_pcNote);
+  let viewMonth = _pcMonth;
+  const monthBox = el("div", {});
+  wrap.appendChild(monthBox);
+  function drawMonth() {
+    monthBox.innerHTML = "";
+    monthBox.appendChild(pettyCashMonthCard(viewMonth, m => { viewMonth = m; drawMonth(); drawPcLedger(); }));
   }
 
   // ---------- ONE overall petty-cash pool ----------
@@ -11779,9 +11915,9 @@ routes.petty_cash = function (u) {
     const rows = _q
       ? _pcAllRows.filter(r => { const _lp = r.ref && (state.purchases || []).find(x => x.id === r.ref);
           return cbMatch([r.note, r.type, r.branch, r.by_name, r.by, r.date, String(Math.abs(r.amount || 0)), _lp ? cbPurchaseText(_lp) : ""].filter(Boolean).join(" "), _q); })
-      : _pcAllRows.slice(0, 30);
+      : _pcAllRows.filter(r => String(r.date || r.at || "").slice(0, 7) === viewMonth);
   if (rows.length === 0) {
-    pcLedgerBox.appendChild(el("div", { class: "muted small" }, _q ? T("No matching entries.","لا توجد نتائج.") : T("No entries yet.","لا توجد سجلات بعد.")));
+    pcLedgerBox.appendChild(el("div", { class: "muted small" }, _q ? T("No matching entries.","لا توجد نتائج.") : T(`No petty cash entries in ${fmtYm(viewMonth)}.`, `لا توجد قيود عهدة في ${fmtYm(viewMonth)}.`)));
   } else {
     if (_q) pcLedgerBox.appendChild(el("div", { class: "muted small", style: { marginBottom: "6px" } }, T(`${rows.length} entr${rows.length === 1 ? "y" : "ies"} · total ${money(rows.reduce((a, r) => a + (r.amount || 0), 0))}`, `${rows.length} سجل · الإجمالي ${money(rows.reduce((a, r) => a + (r.amount || 0), 0))}`)));
     const _pcClose = monthCloseData(pettyCashLedger());
@@ -11811,6 +11947,7 @@ routes.petty_cash = function (u) {
   }
   }
   pcSearch.addEventListener("input", drawPcLedger);
+  drawMonth();
   drawPcLedger();
   wrap.appendChild(card);
   wrap.appendChild(btnBack());
@@ -13652,6 +13789,8 @@ routes.maadi_cash = function (u) {
   monthInput.addEventListener("change", () => { month = monthInput.value; draw(); });
   function draw() {
     body.innerHTML = "";
+    const note = monthLeftoverNote(u);
+    if (note) body.appendChild(note);
     body.appendChild(maadiCashCard(u, draw));
     const { rows } = maadiCashLedger();
     const shown = rows.filter(r => !month || String(r.date || "").slice(0, 7) === month).reverse();
@@ -22188,7 +22327,7 @@ routes.shifts = function (u) {
       el("div", { class: "sub" }, `${w.branch} · ${w.reason} · ${fmtDate(w.at)}`),
     ]),
   ]));
-  if (mine.length === 0) list.appendChild(el("div", { class: "muted" }, T("No entries yet.","لا توجد سجلات بعد.")));
+  if (mine.length === 0) list.appendChild(el("div", { class: "muted" }, T(`No petty cash entries in ${fmtYm(viewMonth)}.`, `لا توجد قيود عهدة في ${fmtYm(viewMonth)}.`)));
   wrap.appendChild(list);
   wrap.appendChild(btnBack());
   return wrap;
@@ -27378,7 +27517,8 @@ routes.app_guide = function (u) {
         "Every purchase, overhead or equipment item with <strong>Paid from → Petty cash</strong> draws from that overall float. Pick the <strong>branch it was for</strong> on the form (Maadi / OX) — the cost lands on that branch's P&amp;L while the cash comes out of the shared float. The balance is the live sum of all entries.",
         "<strong>Owner:</strong> tap <strong>➕ Top-up</strong> to add cash to the overall float (one amount — never split by branch). Set <strong>Funded from</strong>: <em>Company bank</em> logs the matching outflow in the Bank Ledger; <em>Paid personally</em> instead adds the amount to “company owes you” on the Bank Ledger screen, to reimburse yourself later.",
         "<strong>Head barista:</strong> tap <strong>🧾 Expenditure</strong> to log cash spent that isn't a formal purchase — choose <strong>which branch it was for</strong>; it is taken from the overall float.",
-        "<strong>Fresh start every month:</strong> petty cash is meant to begin each month at zero. <strong>On the LAST day of the month</strong> the head barista gets a notification and a red Home banner to deposit ALL the cash in the Maadi drawer (Maadi Deposits) and bank the petty cash, so both are 0 when the new month starts. On the 1st, if cash is left over, the head barista is notified to bank it and a red banner appears with <strong>🏦 Deposit &amp; start fresh</strong> — this moves the whole float to the Bank Ledger and resets the month.",
+        "<strong>Fresh start every month:</strong> each month stands on its own. <strong>On the LAST day</strong> the head barista gets a notification and a red Home banner to deposit ALL the Maadi drawer cash and bank the petty cash. Once the month is over, a <strong>big red note</strong> on Home, Petty Cash and Maadi Cash shows what is left from last month and stays until it is deposited (<strong>💵 Deposit petty cash</strong> / <strong>🏧 Deposit Maadi cash</strong>).",
+        "<strong>📅 Monthly spending</strong> (top of Petty Cash): choose a month to see petty-cash spending on purchases, on overheads and both together, plus top-ups and what was left. Anything paid from the Maadi drawer is listed separately underneath. The entries list follows the month you pick; search looks through all months.",
         "A red low-cash banner appears automatically once the overall balance drops below 1,000 EGP.",
       ],
       ar_steps: [
@@ -27386,7 +27526,8 @@ routes.app_guide = function (u) {
         "كل مشترى أو مصروف تشغيلي أو أصل مع <strong>المدفوع من ← العهدة النقدية</strong> يُخصم من الرصيد الإجمالي. اختر <strong>الفرع المعني</strong> في النموذج (معادي / OX) — فتُحمَّل التكلفة على أرباح وخسائر ذلك الفرع بينما يخرج الكاش من الرصيد المشترك. الرصيد هو المجموع الحي لكل القيود.",
         "<strong>المالك:</strong> اضغط <strong>➕ تعبئة</strong> لإضافة كاش إلى الرصيد الإجمالي (مبلغ واحد دون تقسيم على الفروع). في الحالتين يُسجَّل قيد سالب مطابق في سجل البنك.",
         "<strong>رئيس البريستا:</strong> اضغط <strong>🧾 مصروف</strong> لتسجيل كاش أُنفق وليس مشترى رسمي — اختر <strong>الفرع المعني</strong>؛ يُخصم من الرصيد الإجمالي.",
-        "<strong>بداية جديدة كل شهر:</strong> يُفترض أن تبدأ العهدة كل شهر من الصفر. <strong>في آخر يوم من الشهر</strong> يصل رئيس البريستا إشعار وشريط أحمر في الرئيسية لإيداع كل النقدية في درج المعادي (إيداعات المعادي) وإيداع العهدة في البنك، ليصبح الاثنان صفرًا عند بدء الشهر الجديد. في اليوم الأول، إذا تبقّى كاش، يُنبَّه رئيس البريستا لإيداعه ويظهر شريط أحمر مع <strong>🏦 إيداع وبدء جديد</strong> — ينقل كامل العهدة إلى سجل البنك ويصفّر الشهر.",
+        "<strong>بداية جديدة كل شهر:</strong> كل شهر مستقل بذاته. <strong>في آخر يوم</strong> يصل رئيس البريستا إشعار وشريط أحمر لإيداع كل نقدية درج المعادي والعهدة. بعد انتهاء الشهر تظهر <strong>ملاحظة حمراء كبيرة</strong> في الرئيسية والعهدة ونقدية المعادي بالمبلغ المتبقي من الشهر الماضي، وتبقى حتى يتم إيداعه.",
+        "<strong>📅 المصروف الشهري</strong> (أعلى العهدة): اختر الشهر لترى المصروف من العهدة على المشتريات وعلى المصروفات التشغيلية ومجموعهما، مع الشحن والمتبقي. المدفوع من درج المعادي يظهر منفصلاً بالأسفل. قائمة القيود تتبع الشهر المختار، والبحث يشمل كل الأشهر.",
         "يظهر شريط تحذير أحمر تلقائياً عندما يقل الرصيد الإجمالي عن 1,000 جنيه.",
       ],
     },
@@ -27834,11 +27975,11 @@ routes.app_guide = function (u) {
       ar: { who: "أنت رئيس بريستا.", intro: "تفعل كل ما يفعله البريستا، بالإضافة إلى أموال الفرع والمخزون والجدول والإشراف على الرواتب. إذا كنت نشطاً هذا الشهر فأنت تحمل الدورين القياديين تلقائياً." },
       duties: {
         en: ["<strong>All barista shift duties</strong> (stamp, waste, cleaning, restock, shift close).",
-             "<strong>Weekly:</strong> publish/adjust the roster · log the Maadi ATM deposit · review petty cash.",
+             "<strong>Weekly:</strong> publish/adjust the roster · log the Maadi ATM deposit · review petty cash and its monthly spending.",
              "<strong>Monthly:</strong> submit the end-of-month Inventory Count · review Staff HR before payroll · run the Leadership End-of-Month Check · <strong>on the last day, deposit ALL the Maadi drawer cash and bank the petty cash so both are 0</strong>.",
              "<strong>Ongoing:</strong> approve leave, enter penalties, keep menu costs and supplier data current."],
         ar: ["<strong>كل واجبات شيفت البريستا</strong> (تسجيل الحضور، هدر، نظافة، إعادة طلب، إغلاق شيفت).",
-             "<strong>أسبوعياً:</strong> نشر/تعديل الجدول · تسجيل إيداع الصراف بالمعادي · مراجعة النثرية.",
+             "<strong>أسبوعياً:</strong> نشر/تعديل الجدول · تسجيل إيداع الصراف بالمعادي · مراجعة النثرية ومصروفها الشهري.",
              "<strong>شهرياً:</strong> تقديم جرد نهاية الشهر · مراجعة الموارد البشرية قبل الرواتب · تشغيل فحص نهاية الشهر القيادي · <strong>في آخر يوم: أودِع كل نقدية درج المعادي وأودِع العهدة في البنك ليصبح الاثنان صفرًا</strong>.",
              "<strong>مستمر:</strong> اعتماد الإجازات، إدخال العقوبات، تحديث تكاليف المنيو وبيانات الموردين."],
       },
