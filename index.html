@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261220-823 -->
+<!-- CB_BUILD:20261223-395 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261220-823";
+  var BUILD = "20261223-395";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -887,7 +887,7 @@ const toast = (msg, kind="") => {
 const BRANCH_LIFECYCLE = {
   maadi: {},
   zawya: { close: "2026-11-23" },
-  ox:    { setup: "2026-11-11", open: "2026-12-23" }  // Haïdi 2026-12-19: OX soft-opens Wed 23 Dec 2026 — counted from that day
+  ox:    { setup: "2026-11-11", open: "2026-12-22" }  // Haïdi 2026-12-22: open OX now (to enter its inventory); soft opening is 23 Dec
 };
 const ALL_BRANCHES = ["maadi", "ox", "zawya"];
 const BRANCH_LABELS = { maadi: "Maadi", zawya: "Zawya (archive)", ox: "OX", events: "🎪 Events" };
@@ -942,6 +942,16 @@ function branchOutsideLifecycle(branch, ds) {
   return !!((l.open && ds < l.open) || (l.close && ds > l.close));
 }
 
+// The branch you last picked (per device) is what every screen opens on, so a save or a background
+// sync redraw never moves you to another branch. It only changes when you switch it yourself.
+const BRANCH_PICK_KEY = "cb.branch";
+function rememberBranch(b) { if (b && b !== "all") localStorage.setItem(BRANCH_PICK_KEY, b); }
+function pickedBranch(list, fallback) {
+  const b = localStorage.getItem(BRANCH_PICK_KEY);
+  if ((list || []).includes(b) && !isHiddenBranch(b)) return b;
+  return fallback !== undefined ? fallback : (list || [])[0];
+}
+
 // Branch tab picker that redraws itself on click (fixes .on class not moving).
 // getCurrent() returns the current branch string; onPick(b) updates state + does any
 // downstream re-render. The picker itself is rebuilt each click, so the highlight
@@ -955,7 +965,7 @@ function makeBranchPicker(branches, getCurrent, onPick) {
     branches.forEach(b => {
       wrap.appendChild(el("div", {
         class: "tab" + (b === cur ? " on" : ""),
-        onClick: () => { onPick(b); repaint(); }
+        onClick: () => { rememberBranch(b); onPick(b); repaint(); }
       }, branchLabel(b)));
     });
   }
@@ -2532,6 +2542,14 @@ async function _menuMergeDoc() {
 // conflict); the preset/config maps are merged key-by-key so a remote-only key is never
 // lost. NOTE: like sales/log shards, entry *deletions* are not propagated by the merge —
 // a deleted overhead may reappear from another device until that device also deletes it.
+function _mergeLoanPayments(remote, local) {
+  const out = { ...(remote || {}) };
+  for (const [q, v] of Object.entries(local || {})) {
+    if (!out[q] || (v.at || "") >= (out[q].at || "")) out[q] = v;
+  }
+  return out;
+}
+
 async function _overheadMergeDoc() {
   // Read remote; a failed read must ABORT (throw), never fall back to local-only —
   // writing local-only over a populated remote is exactly how data gets wiped.
@@ -2585,6 +2603,9 @@ async function _overheadMergeDoc() {
     overhead_custom_cats: [...catByVal.values()],
     overhead_cat_overrides: catOv,
     maintenance_config: mergeMap("maintenance_config"),
+    // Company-loan ticks: newest tick/untick wins per quarter. Leaving this key out of
+    // the doc erased every tick on each sync (set() replaces the whole document).
+    loan_payments: _mergeLoanPayments(remote.loan_payments, state.loan_payments),
   });
 }
 
@@ -4130,6 +4151,7 @@ async function _resolveAuth(fbUser) {
     // Signed in with the owner's master PIN → full access to every section on this profile.
     via_master:   claims.via_master === true,
   };
+  if (state._auth.role === "owner" || state._auth.role === "accountant") state._auth.branches = activeBranches();
 }
 
 // ----- inactivity auto-logout (10 minutes) -----
@@ -7655,7 +7677,7 @@ routes.waste_new = function (u) {
   const wrap = el("div", {});
   wrap.appendChild(header(T("Record Waste","تسجيل الهدر"), T("Picks an item, qty, and reason. Reduces stock.","اختر صنف وكمية وسبب. يخصم من المخزون.")));
 
-  let branch = u.branches[0];
+  let branch = pickedBranch(u.branches);
   let itemId = null;
 
   // ── Photo evidence (multi-image, auto-uploads to Firebase Storage) ──
@@ -8245,7 +8267,7 @@ routes.shift_close_new = function (u) {
   const wrap = el("div", {});
   wrap.appendChild(header(T("Shift Close","إغلاق الشيفت"), T("Fill in every field before you leave. This is your end-of-shift report.","املأ كل الحقول قبل المغادرة. هذا تقرير نهاية شيفتك.")));
 
-  let branch   = u.branches[0];
+  let branch   = pickedBranch(u.branches);
   let date     = _cairoDate(new Date().toISOString());
   let cash     = "";
   let instapay = "";
@@ -8810,11 +8832,10 @@ routes.shift_close_list = function (u) {
 // head barista who counts Zawya, navigates away, then comes back sees Maadi's numbers
 // (often 0/blank for an item never counted there) and it looks like their count vanished,
 // even though it saved correctly under the branch they actually picked.
-let _lastSnapshotBranch = null;
 routes.snapshot_new = function (u) {
   const wrap = el("div", {});
   wrap.appendChild(header(T("Monthly inventory count","الجرد الشهري للمخزون"), T("Count every item. We pre-fill the last counted value. Submit when done.","احصِ كل صنف. نملأ القيمة المحسوبة الأخيرة مسبقاً. أرسل عند الانتهاء.")));
-  let branch = (u.branches.includes(_lastSnapshotBranch) ? _lastSnapshotBranch : u.branches[0]);
+  let branch = pickedBranch(u.branches);
   // On the 1st of the month, until that branch's drawer opens in Counterpoint, the count is last month's
   // closing count: default "As of date" to the previous month's last day. Once the drawer is open (or a
   // sale is rung up) today, default back to today. A date the user picks by hand is never overwritten.
@@ -8823,7 +8844,7 @@ routes.snapshot_new = function (u) {
   const isFirst = new Date().getDate() === 1;
   let asOf = isFirst ? prevMonthEnd : todayIso;
   let asOfTouched = false;
-  const branchPicker = makeBranchPicker(u.branches, () => branch, b => { branch = b; _lastSnapshotBranch = b; draw(); refreshAsOfDefault(); });
+  const branchPicker = makeBranchPicker(u.branches, () => branch, b => { branch = b; draw(); refreshAsOfDefault(); });
   wrap.appendChild(branchPicker);
 
   const asOfInput = el("input", { type:"date", value: asOf });
@@ -10497,7 +10518,7 @@ routes.purchase_new = function (u) {
   const pickerBranches = [...baseBranches, ...(canBothBranches ? ["both"] : [])];
   const costOnly = () => branch === "both";
 
-  let branch = baseBranches[0] || u.branches[0];
+  let branch = pickedBranch(pickerBranches, baseBranches[0] || u.branches[0]);
   let splitZawyaPct = 50;   // OX's share when branch === "both"; Maadi gets the rest
   let supplier = "";
   let paid_by = "petty_cash";
@@ -10525,6 +10546,7 @@ routes.purchase_new = function (u) {
   branchSel.value = branch;
   branchSel.addEventListener("change", () => {
     branch = branchSel.value;
+    rememberBranch(branch);
     // Both-branches purchases are shared costs only — coerce every line to "Other".
     if (costOnly()) lines.forEach(l => {
       l.kind = "other"; l.amount = l.amount || 0; l.description = l.description || "";
@@ -12058,7 +12080,7 @@ routes.petty_cash = function (u) {
     openPrompt({
       title: T(`Record expenditure — from overall petty cash`, `تسجيل مصروف — من العهدة النقدية الإجمالية`),
       fields: [
-        { key: "branch", label: T("Which branch was it for?","لأي فرع كان؟"), type: "select", value: _brOpts[0] && _brOpts[0].value, options: _brOpts },
+        { key: "branch", label: T("Which branch was it for?","لأي فرع كان؟"), type: "select", value: pickedBranch(_brOpts.map(o => o.value)), options: _brOpts },
         { key: "amount", label: T("Amount spent (EGP)","المبلغ المصروف (جنيه)"), type: "number", value: 0 },
         { key: "date", label: T("Date","التاريخ"), type: "date", value: new Date().toISOString().slice(0,10) },
         { key: "note", label: T("What was it for?","ما هو الغرض؟"), type: "text", value: "" },
@@ -13964,14 +13986,9 @@ routes.zawya_cash = function (u) {
 // ==============================================================
 // COMPANY LOAN  (never feeds any overhead row or branch-margin calc)
 // ---
-// Originated Sep 2024. Borrowed 600,000 EGP, repaying 750,000 total in 12 equal
-// QUARTERLY payments of 62,500, first payment Dec 2024, last Sep 2027.
-// Linear (straight-line) interest: the 150,000 finance cost spreads evenly →
-// 12,500 interest + 50,000 principal per quarter (≈ 4,166.67 interest/month).
-// Only INTEREST is a P&L expense, and only for quarters that have been PAID
-// (marked in Monthly Overheads → drawLoanCard). Unpaid / late quarters accrue
-// nothing — no interest, no penalty — until ticked. Interest hits the Dashboards
-// P&L on Combined only; principal repayment never touches profit.
+// Originated Sep 2024. Borrowed 600,000 EGP, repaying 750,000 total at 60,000 per
+// QUARTER, first payment Dec 2024. No interest (Haïdi, 2026-12-23): nothing about the
+// loan hits the P&L. 750,000 ÷ 60,000 = 12 full quarters + a last payment of 30,000.
 // Payment status lives in state.loan_payments = { "<q>": { paid, paid_on } }.
 // ==============================================================
 const LOAN = {
@@ -13979,41 +13996,15 @@ const LOAN = {
   firstPaymentMonth: "2024-12",
   principal: 600000,
   repayment: 750000,
-  termMonths: 36,
-  termQuarters: 12,
-  get interestTotal()       { return this.repayment - this.principal; },        // 150,000
-  get quarterlyPayment()    { return this.repayment / this.termQuarters; },     // 62,500
-  get quarterlyInterest()   { return this.interestTotal / this.termQuarters; }, // 12,500
-  get quarterlyPrincipal()  { return this.principal / this.termQuarters; },     // 50,000
-  get monthlyInterest()     { return this.interestTotal / this.termMonths; },   // 4,166.67 (P&L spread)
+  quarterlyPayment: 60000,
+  get termQuarters() { return Math.ceil(this.repayment / this.quarterlyPayment); }, // 13
+  quarterAmount(q) { return Math.min(this.quarterlyPayment, this.repayment - this.quarterlyPayment * (q - 1)); },
   addMonths(ym, n) {
     const [y, m] = ym.split("-").map(Number);
     const d = new Date(y, (m - 1) + n, 1);
     return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0");
   },
-  get endMonth() { return this.addMonths(this.firstPaymentMonth, this.termMonths - 1); }, // 2027-11
   quarterDueMonth(q) { return this.addMonths(this.firstPaymentMonth, (q - 1) * 3); },
-  // The "YYYY-MM" quarter number a month falls in (each quarter = its due month + the 2
-  // following months), or null if the month is outside the repayment window.
-  quarterForMonth(month) {
-    for (let q = 1; q <= this.termQuarters; q++) {
-      const start = this.quarterDueMonth(q);
-      if (month >= start && month <= this.addMonths(start, 2)) return q;
-    }
-    return null;
-  },
-};
-
-// Has quarter q been marked paid? (state.loan_payments is seeded Q1–Q6 = paid.)
-function loanQuarterPaid(q) {
-  const rec = (state.loan_payments || {})[q];
-  return !!(rec && rec.paid);
-}
-// Interest charged to the P&L for a given "YYYY-MM": the monthly straight-line slice,
-// but only once that month's quarter has actually been paid. 0 otherwise.
-const loanInterestForMonth = (month) => {
-  const q = LOAN.quarterForMonth(month);
-  return (q && loanQuarterPaid(q)) ? LOAN.monthlyInterest : 0;
 };
 
 // ==============================================================
@@ -15697,10 +15688,8 @@ routes.overheads = function (u) {
   }
 
 
-  // Company loan — quarterly payment tracker. Tick each quarter as it's paid. Ticking a
-  // quarter is what makes its interest (12,500 ÷ 3 = 4,166.67/month) appear on the
-  // Dashboards P&L (Combined only). It creates NO overhead rows and never touches branch
-  // margins or the totals card. Principal repayment never hits profit.
+  // Company loan — quarterly payment tracker. Tick each quarter as it's paid. It creates
+  // NO overhead rows and never touches the P&L or the totals card.
   function toggleLoanQuarter(q, paid) {
     state.loan_payments = state.loan_payments || {};
     const s = stamp();
@@ -15719,7 +15708,7 @@ routes.overheads = function (u) {
     const card = el("div", { class:"card", style:{ marginTop:"12px" } });
     card.appendChild(el("div", { class:"muted small", style:{ textTransform:"uppercase", letterSpacing:"1px", fontWeight:"700", marginBottom:"6px" } }, "🏦 Company loan"));
     card.appendChild(el("div", { class:"muted small", style:{ marginBottom:"10px", fontSize:"12px" } },
-      "Not part of overheads or branch margins. Ticking a quarter as paid is what puts its interest onto the Dashboards P&L (12,500/quarter, Combined only). Principal repayment never hits profit. Record the actual cash payment in the Bank Ledger."));
+      "Interest-free. Not part of overheads or profit — tick each quarter as it is paid. Record the actual cash payment in the Bank Ledger."));
 
     const kv = (k, v, strong) => el("div", { style:{ display:"flex", justifyContent:"space-between", gap:"8px", padding:"4px 0", borderBottom:"1px solid var(--border)", fontSize:"13px" } }, [
       el("div", { class: strong ? "" : "muted", style: strong ? { fontWeight:"700" } : {} }, k),
@@ -15728,21 +15717,17 @@ routes.overheads = function (u) {
 
     card.appendChild(kv("Borrowed (principal)", m0(LOAN.principal)));
     card.appendChild(kv("Total repayable", m0(LOAN.repayment)));
-    card.appendChild(kv("Finance cost (interest)", m0(LOAN.interestTotal)));
     card.appendChild(kv("Originated", fmtYm(LOAN.originMonth)));
     card.appendChild(kv("Repayment", `${LOAN.termQuarters} quarterly · ${fmtYm(LOAN.firstPaymentMonth)} → ${fmtYm(LOAN.quarterDueMonth(LOAN.termQuarters))}`));
-    card.appendChild(kv("Per quarter", m0(LOAN.quarterlyPayment)));
-    card.appendChild(el("div", { class:"muted small", style:{ fontSize:"12px", padding:"3px 0 8px" } },
-      `= ${m0(LOAN.quarterlyPrincipal)} principal + ${m0(LOAN.quarterlyInterest)} interest`));
-
+    card.appendChild(kv("Per quarter", `${m0(LOAN.quarterlyPayment)} (last one ${m0(LOAN.quarterAmount(LOAN.termQuarters))})`));
     // ── Quarterly schedule with paid ticks ──
     card.appendChild(el("div", { style:{ marginTop:"8px", fontWeight:"700", fontSize:"13px", marginBottom:"4px" } }, "Quarterly payments"));
-    let paidCount = 0, lateList = [];
+    let paidCount = 0, paidToDate = 0, lateList = [];
     for (let q = 1; q <= LOAN.termQuarters; q++) {
       const due = LOAN.quarterDueMonth(q);
       const rec = (state.loan_payments || {})[q] || {};
       const paid = !!rec.paid;
-      if (paid) paidCount++;
+      if (paid) { paidCount++; paidToDate += LOAN.quarterAmount(q); }
       const late = !paid && due <= nowMonth;
       if (late) lateList.push("Q" + q);
 
@@ -15761,22 +15746,19 @@ routes.overheads = function (u) {
           : (paid && rec.seeded ? el("span", { class:"muted small", style:{ marginLeft:"6px" } }, "· pre-tracker") : null),
       ]));
       if (late) row.appendChild(el("span", { style:{ background:"var(--warn)", color:"#fff", borderRadius:"6px", padding:"2px 7px", fontSize:"11px", fontWeight:"700", whiteSpace:"nowrap" } }, "Overdue"));
-      row.appendChild(el("div", { style:{ fontWeight:"600", whiteSpace:"nowrap" } }, m0(LOAN.quarterlyPayment)));
+      row.appendChild(el("div", { style:{ fontWeight:"600", whiteSpace:"nowrap" } }, m0(LOAN.quarterAmount(q))));
       card.appendChild(row);
     }
 
-    const paidToDate = paidCount * LOAN.quarterlyPayment;
     const pct = Math.round((paidCount / LOAN.termQuarters) * 100);
     card.appendChild(el("div", { style:{ height:"8px", borderRadius:"999px", background:"var(--border)", overflow:"hidden", margin:"10px 0" } },
       el("div", { style:{ width: pct + "%", height:"100%", background:"var(--ok)" } })));
     card.appendChild(kv("Quarters paid", `${paidCount} / ${LOAN.termQuarters}  (${pct}%)`));
     card.appendChild(kv("Paid to date", m0(paidToDate)));
-    card.appendChild(kv("— principal repaid", m0(paidCount * LOAN.quarterlyPrincipal)));
-    card.appendChild(kv("— interest expensed", m0(paidCount * LOAN.quarterlyInterest)));
     card.appendChild(kv("Balance remaining", m0(LOAN.repayment - paidToDate), true));
     if (lateList.length) {
       card.appendChild(el("div", { class:"muted small", style:{ marginTop:"8px", color:"var(--warn)", fontSize:"12px" } },
-        `${lateList.join(", ")} overdue — no late-payment interest or penalty is applied. Their interest only hits the P&L once ticked paid.`));
+        `${lateList.join(", ")} overdue.`));
     }
     if (!canEdit) card.appendChild(el("div", { class:"muted small", style:{ marginTop:"6px", fontSize:"12px" } }, "Only the owner can change payment ticks."));
     return card;
@@ -15928,7 +15910,7 @@ routes.overheads = function (u) {
     openPrompt({
       title: "Log variable overhead",
       fields: [
-        { key: "branch",   label: "Branch", type: "select", options: branchOptions, value: defaultBranch || "maadi" },
+        { key: "branch",   label: "Branch", type: "select", options: branchOptions, value: defaultBranch || pickedBranch(branchOptions.map(o => o.value), "maadi") },
         { key: "category", label: "Category", type: "select", options: catOptions, value: defaultCat || "marketing_fees" },
         overheadEventField(),
         { key: "label",    label: "Describe (required for Miscellaneous)", type: "text", value: "" },
@@ -16126,7 +16108,6 @@ routes.overhead_log_new = function (u) {
     const branchOptions = [
       ...(myBranches.includes("maadi") ? [{ label: "🏠 Maadi", value: "maadi" }] : []),
       ...((myBranches.includes("ox") || myBranches.includes("zawya")) ? [{ label: "🏢 OX", value: "ox" }] : []),
-      ...(myBranches.includes("ox") ? [{ label: "🛍️ OX", value: "ox" }] : []),
       ...(myBranches.length > 1
         ? [{ label: "🔀 Both branches — enter one amount, auto-split", value: "both" }] : []),
       { label: "🎪 Events (separate from branches)", value: "events" },
@@ -16135,7 +16116,7 @@ routes.overhead_log_new = function (u) {
     openPrompt({
       title: T("Log an overhead","تسجيل مصروف ثابت"),
       fields: [
-        { key: "branch",   label: T("Branch","الفرع"), type: "select", options: branchOptions, value: branchOptions[0] && branchOptions[0].value },
+        { key: "branch",   label: T("Branch","الفرع"), type: "select", options: branchOptions, value: pickedBranch(branchOptions.map(o => o.value)) },
         { key: "category", label: T("Category","التصنيف"), type: "select", options: catOptions, value: "marketing_fees" },
         overheadEventField(),
         { key: "label",    label: T("Describe (required for Miscellaneous)","الوصف (مطلوب للنثريات)"), type: "text", value: "" },
@@ -16425,12 +16406,12 @@ routes.counterpoint_stock = function (u) {
   wrap.appendChild(header("Ops vs Counterpoint stock",
     "Each branch's stock as ops counts it, next to what that branch's till says it has. Differences can be matched manually here (ops is corrected, Counterpoint is not touched); the owner can also copy a count list to enter in Counterpoint."));
   // Maadi and Ox (the new branch opening 24 Nov 2026, replacing Zawya which closed 23 Nov). Owner/accountant only page, so both are always offered.
-  let branch = "maadi";
   const BR = [["maadi", "🏠 Maadi"], ["ox", "🆕 Ox"]];
+  let branch = pickedBranch(BR.map(x => x[0]), "maadi");
   const branchBar = el("div", { style: { display: "flex", gap: "8px", marginBottom: "10px" } });
   const drawBar = () => { branchBar.innerHTML = ""; BR.forEach(([b, lab]) => branchBar.appendChild(el("button", {
     class: "btn" + (branch === b ? "" : " ghost"), style: { width: "auto", padding: "6px 14px" },
-    onClick: () => { branch = b; data = null; body.innerHTML = ""; body.appendChild(el("div", { class: "card muted" }, "Loading…")); drawBar(); load(); } }, lab))); };
+    onClick: () => { branch = b; rememberBranch(b); data = null; body.innerHTML = ""; body.appendChild(el("div", { class: "card muted" }, "Loading…")); drawBar(); load(); } }, lab))); };
   if (BR.length > 1) { drawBar(); wrap.appendChild(branchBar); }
 
   const body = el("div", {}, [el("div", { class: "card muted" }, "Loading Counterpoint stock…")]);
@@ -17533,7 +17514,7 @@ routes.sales_import = function (u) {
     "Pick a branch, pick a month (used if the CSV has no date column or dates can't be parsed), then upload the CSV." +
     (zawyaHidden() ? "" : " When the branch is ZAWYA, Popcorn, Soft Drinks, Snacks and Merchandise are auto-removed.")));
 
-  let branchDefault = "maadi";
+  let branchDefault = pickedBranch(activeBranches(), "maadi");
   const branchPicker = makeBranchPicker(activeBranches(), () => branchDefault, b => { branchDefault = b; });
   wrap.appendChild(branchPicker);
 
@@ -20678,26 +20659,17 @@ routes.dashboard = function (u, params) {
     };
     const moneyCell = (v) => el("td", { class: "num" }, (v == null) ? "—" : money(v));
 
-    // ── Company loan ──────────────────────────────────────────────────────────
-    // See the module-level LOAN model + drawLoanCard() in Monthly Overheads. Only the
-    // interest (150,000 finance cost ÷ 36 = ~4,167/month, Dec 2024 → Nov 2027) is a P&L
-    // expense; principal repayment never touches profit. It's a company-level financing
-    // item, so the interest is charged ONLY against Combined net profit — never an
-    // individual branch, and never operating profit (operating profit is pre-financing).
-    const loanForMonth = (m) => loanInterestForMonth(m);
 
     const gv = (p, k) => p ? (Number(p[k]) || 0) : 0;
 
     // Render one month (or a year-to-date total) as a stacked mini-P&L: revenue (gross →
-    // after VAT), COGS %, Zawya's venue share, then margins, the loan, net profit, and a
+    // after VAT), COGS %, Zawya's venue share, then margins, net profit, and a
     // Maadi profit-share memo. Metrics down the rows, Maadi / Zawya / Combined across.
     // Per branch, EBITDA = operating = net margin (no depreciation, interest or profit
-    // tax tracked, and the loan is Combined-only) — kept as separate rows so a D&A or
+    // tax tracked) — kept as separate rows so a D&A or
     // branch-level financing split can be dropped in later without touching this layout.
     const pushBlock = (label, maadiPnl, zawyaPnl, opts) => {
       opts = opts || {};
-      const loan = Number(opts.loan) || 0;
-
       const mGross = maadiPnl ? maadiPnl.grossRevenue : null;
       const zGross = zawyaPnl ? zawyaPnl.grossRevenue : null;
       const cGross = gv(maadiPnl, "grossRevenue") + gv(zawyaPnl, "grossRevenue");
@@ -20710,8 +20682,7 @@ routes.dashboard = function (u, params) {
 
       const mNet = maadiPnl ? maadiPnl.netProfit : null;
       const zNet = zawyaPnl ? zawyaPnl.netProfit : null;
-      const cOperating = gv(maadiPnl, "netProfit") + gv(zawyaPnl, "netProfit"); // before the loan
-      const cNet = cOperating - loan;
+      const cNet = gv(maadiPnl, "netProfit") + gv(zawyaPnl, "netProfit");
 
       // Location costs. Zawya's venue share is a real paid cost already inside the net
       // profit above; Maadi's 10%-of-profit fee is accrued-but-never-paid (memo only).
@@ -20722,12 +20693,10 @@ routes.dashboard = function (u, params) {
       const zCard = zawyaPnl ? zawyaPnl.cardFees : null;
       const cCard = gv(maadiPnl, "cardFees") + gv(zawyaPnl, "cardFees");
 
-      // Per-branch margin = retained net profit ÷ retained revenue. Combined splits into
-      // an operating margin (before the loan) and a net margin (after it).
+      // Margin = retained net profit ÷ retained revenue.
       const mMargin = (maadiPnl && maadiPnl.revenue) ? (maadiPnl.netProfit / maadiPnl.revenue) * 100 : null;
       const zMargin = (zawyaPnl && zawyaPnl.revenue) ? (zawyaPnl.netProfit / zawyaPnl.revenue) * 100 : null;
-      const cOpMargin  = cRev ? (cOperating / cRev) * 100 : null;
-      const cNetMargin = cRev ? (cNet / cRev) * 100 : null;
+      const cMargin = cRev ? (cNet / cRev) * 100 : null;
 
       // Combined COGS% is cost-weighted: Σ item cost ÷ Σ item menu price across both branches.
       const cCostBase  = gv(maadiPnl, "cogsAtItemPrice") + gv(zawyaPnl, "cogsAtItemPrice");
@@ -20765,10 +20734,9 @@ routes.dashboard = function (u, params) {
         el("tr", {}, [ el("td", {}, "COGS % (on net price)"), cogsPctCell(maadiPnl ? maadiPnl.cogsPct : null), cogsPctCell(zawyaPnl ? zawyaPnl.cogsPct : null), cogsPctCell(cCogsPct) ]),
         el("tr", {}, [ el("td", { class: "muted" }, "Venue revenue share — OX 10%"), dash(), negCell(zVenue), negCell(cVenue || null) ]),
         el("tr", {}, [ el("td", { class: "muted" }, "Card fees — Paymob 1.65% (card payments)"), negCell(mCard), negCell(zCard), negCell(cCard || null) ]),
-        el("tr", {}, [ el("td", {}, "EBITDA margin %"), pctCell(mMargin), pctCell(zMargin), pctCell(cOpMargin) ]),
-        el("tr", {}, [ el("td", {}, "Operating margin %"), pctCell(mMargin), pctCell(zMargin), pctCell(cOpMargin) ]),
-        el("tr", {}, [ el("td", { class: "muted" }, "Loan interest"), dash(), dash(), negCell(loan) ]),
-        el("tr", {}, [ el("td", {}, "Net profit margin %"), pctCell(mMargin), pctCell(zMargin), pctCell(cNetMargin) ]),
+        el("tr", {}, [ el("td", {}, "EBITDA margin %"), pctCell(mMargin), pctCell(zMargin), pctCell(cMargin) ]),
+        el("tr", {}, [ el("td", {}, "Operating margin %"), pctCell(mMargin), pctCell(zMargin), pctCell(cMargin) ]),
+        el("tr", {}, [ el("td", {}, "Net profit margin %"), pctCell(mMargin), pctCell(zMargin), pctCell(cMargin) ]),
       ];
       const memoRow = el("tr", { style: { fontStyle: "italic" } }, [
         el("td", { class: "muted" }, "Maadi profit-share owed (10%, never paid)"),
@@ -20795,7 +20763,7 @@ routes.dashboard = function (u, params) {
       }, el("td", { colSpan: 4 }, collapsible ? [caret, " ", label] : label)));
 
       rows.push(...detailRows);
-      rows.push(el("tr", { style: collapsible ? { fontWeight: "700" } : {} }, [ el("td", {}, "Net profit"), netCell(mNet, mRev), netCell(zNet, zRev), netCell((cOperating || loan) ? cNet : null, cRev) ]));
+      rows.push(el("tr", { style: collapsible ? { fontWeight: "700" } : {} }, [ el("td", {}, "Net profit"), netCell(mNet, mRev), netCell(zNet, zRev), netCell(cNet || null, cRev) ]));
       rows.push(memoRow);
       rows.push(...eventRevenueRows);
       hideable.push(...eventRevenueRows);
@@ -20813,16 +20781,14 @@ routes.dashboard = function (u, params) {
       // total block exactly like a month.
       const mk = () => ({ grossRevenue: 0, afterVat: 0, revenue: 0, netProfit: 0, venueShare: 0, cardFees: 0, maadiProfitShareOwed: 0, cogsAtItemPrice: 0, salesAtItemPrice: 0, cogsPct: null });
       const yMaadi = mk(); const yZawya = mk();
-      let yHasMaadi = false, yHasZawya = false, yLoan = 0;
+      let yHasMaadi = false, yHasZawya = false;
       const yEv = { rev: 0, costs: 0, profit: 0 };
       for (const m of monthsInYear) {
         const maadiPnl = salesIndex.has("maadi|"+m) ? computeMonthPnL("maadi", m) : null;
         const zawyaPnl = salesIndex.has("ox|"+m) ? computeMonthPnL("ox", m) : (!zawyaHidden() && salesIndex.has("zawya|"+m)) ? computeMonthPnL("zawya", m) : null;
-        const loan = loanForMonth(m);
-        yLoan += loan;
         const mEv = computeEventsPnL(m, m);
         yEv.rev += mEv.rev; yEv.costs += mEv.costs; yEv.profit += mEv.profit;
-        combinedNetByMonth.set(m, (maadiPnl ? maadiPnl.netProfit : 0) + (zawyaPnl ? zawyaPnl.netProfit : 0) - loan + (u.role === "owner" ? mEv.profit : -mEv.costs));
+        combinedNetByMonth.set(m, (maadiPnl ? maadiPnl.netProfit : 0) + (zawyaPnl ? zawyaPnl.netProfit : 0) + (u.role === "owner" ? mEv.profit : -mEv.costs));
 
         for (const [pnl, acc, flag] of [[maadiPnl, yMaadi, "M"], [zawyaPnl, yZawya, "Z"]]) {
           if (!pnl) continue;
@@ -20832,18 +20798,18 @@ routes.dashboard = function (u, params) {
           acc.venueShare += pnl.venueShare; acc.maadiProfitShareOwed += pnl.maadiProfitShareOwed; acc.cardFees += pnl.cardFees || 0;
           acc.cogsAtItemPrice += pnl.cogsAtItemPrice; acc.salesAtItemPrice += pnl.salesAtItemPrice;
         }
-        pushBlock(m, maadiPnl, zawyaPnl, { loan, events: mEv });
+        pushBlock(m, maadiPnl, zawyaPnl, { events: mEv });
       }
       yMaadi.cogsPct = yMaadi.salesAtItemPrice ? (yMaadi.cogsAtItemPrice / yMaadi.salesAtItemPrice) * 100 : null;
       yZawya.cogsPct = yZawya.salesAtItemPrice ? (yZawya.cogsAtItemPrice / yZawya.salesAtItemPrice) * 100 : null;
-      pushBlock(`${y} total (Jan–Dec)`, yHasMaadi ? yMaadi : null, yHasZawya ? yZawya : null, { total: true, loan: yLoan, events: yEv });
+      pushBlock(`${y} total (Jan–Dec)`, yHasMaadi ? yMaadi : null, yHasZawya ? yZawya : null, { total: true, events: yEv });
     }
     trendCard.appendChild(el("table", {}, [
       el("thead", {}, el("tr", {}, ["", "Maadi", "OX", "Combined"].map((h,i) => el("th", i > 0 ? { class: "num" } : {}, h)))),
       el("tbody", {}, rows),
     ]));
     trendCard.appendChild(el("div", { class: "muted small", style: { marginTop: "8px" } },
-      `Each month is a mini P&L. Total revenue is POS net sales before any deduction; "Revenue after 14% VAT" divides it by 1.14 (both branches) — that is the single revenue base every margin below is measured against, so Maadi and OX compare directly to each other and to industry benchmarks. COGS % is item recipe cost ÷ item menu price (only items with both known) — a VAT-neutral ratio. "Venue revenue share — OX 10%" is OX's location cost: the venue takes 10% of its after-VAT sales. It's a real, already-paid operating expense (not a cut to the revenue line) and is inside every OX margin and its net profit below. EBITDA / operating / net margin per branch are (after-VAT revenue − COGS − paid overheads − per-barista salary share − OX venue share) ÷ after-VAT revenue and show the same figure (no depreciation, interest or profit tax tracked per branch). "Maadi profit-share owed (10%, never paid)" is a memo only — Maadi's deal is 10% of profit, but it has never been invoiced or paid because monthly profit was never formally recorded, so it does NOT reduce Maadi's net profit here; it just shows what would be owed. The company loan (borrowed 600K, repaying 750K in 12 quarterly payments) hits profit only as interest — 12,500/quarter ≈ 4,167/month — and only for quarters ticked paid in Monthly Overheads → Company loan. It's charged only to Combined, so Combined's net margin sits below its operating margin while the branches' don't. The principal half of each payment (50,000/quarter) never touches the P&L. Combined COGS % is cost-weighted; combined margin is Σ profit ÷ Σ after-VAT revenue — never an average of the two branch %s. Year total blocks accumulate Jan → Dec. Salaries are allocated per barista to the branch they work at (rotating staff split 50/50) — Monthly Overheads → Staff salaries. Coffee Beats Events is kept separate: its day wages, its overheads and the stock it used are not in Maadi or OX.`));
+      `Each month is a mini P&L. Total revenue is POS net sales before any deduction; "Revenue after 14% VAT" divides it by 1.14 (both branches) — that is the single revenue base every margin below is measured against, so Maadi and OX compare directly to each other and to industry benchmarks. COGS % is item recipe cost ÷ item menu price (only items with both known) — a VAT-neutral ratio. "Venue revenue share — OX 10%" is OX's location cost: the venue takes 10% of its after-VAT sales. It's a real, already-paid operating expense (not a cut to the revenue line) and is inside every OX margin and its net profit below. EBITDA / operating / net margin per branch are (after-VAT revenue − COGS − paid overheads − per-barista salary share − OX venue share) ÷ after-VAT revenue and show the same figure (no depreciation, interest or profit tax tracked per branch). "Maadi profit-share owed (10%, never paid)" is a memo only — Maadi's deal is 10% of profit, but it has never been invoiced or paid because monthly profit was never formally recorded, so it does NOT reduce Maadi's net profit here; it just shows what would be owed. The company loan is interest-free, so it is not in this P&L; track its payments in Monthly Overheads → Company loan. Combined COGS % is cost-weighted; combined margin is Σ profit ÷ Σ after-VAT revenue — never an average of the two branch %s. Year total blocks accumulate Jan → Dec. Salaries are allocated per barista to the branch they work at (rotating staff split 50/50) — Monthly Overheads → Staff salaries. Coffee Beats Events is kept separate: its day wages, its overheads and the stock it used are not in Maadi or OX.`));
   }
   secPnl.appendChild(trendCard);
 
@@ -20853,8 +20819,6 @@ routes.dashboard = function (u, params) {
   if (!trendMonths.length) {
     summaryCard.appendChild(el("div", { class: "muted small" }, "No sales uploaded yet."));
   } else {
-    // Loan interest only (Combined-only). See the module-level LOAN model.
-    const loanForMonthS = (m) => loanInterestForMonth(m);
     const spct = (v) => {
       if (v == null) return el("td", { class: "num muted" }, "—");
       const c = v < 0 ? "var(--bad)" : v < 20 ? "var(--warn)" : "var(--ok)";
@@ -20864,34 +20828,31 @@ routes.dashboard = function (u, params) {
     const years2 = [...new Set(trendMonths.map(m => m.slice(0,4)))].sort().reverse();
     for (const y of years2) {
       const monthsInYear = trendMonths.filter(m => m.slice(0,4) === y);
-      let aGross = 0, aMR = 0, aMN = 0, aZR = 0, aZN = 0, aLoan = 0;
+      let aGross = 0, aMR = 0, aMN = 0, aZR = 0, aZN = 0;
       for (const m of monthsInYear) {
         const mp = salesIndex.has("maadi|"+m) ? computeMonthPnL("maadi", m) : null;
         const zp = salesIndex.has("ox|"+m) ? computeMonthPnL("ox", m) : (!zawyaHidden() && salesIndex.has("zawya|"+m)) ? computeMonthPnL("zawya", m) : null;
-        const loan = loanForMonthS(m);
         const gross = (mp ? mp.grossRevenue : 0) + (zp ? zp.grossRevenue : 0);
         const mMar = (mp && mp.revenue) ? (mp.netProfit / mp.revenue) * 100 : null;
         const zMar = (zp && zp.revenue) ? (zp.netProfit / zp.revenue) * 100 : null;
         const cRevM = (mp ? mp.revenue : 0) + (zp ? zp.revenue : 0);
         const cOp = (mp ? mp.netProfit : 0) + (zp ? zp.netProfit : 0);
-        const cOpMar  = cRevM ? (cOp / cRevM) * 100 : null;
-        const cNetMar = cRevM ? ((cOp - loan) / cRevM) * 100 : null;
-        aGross += gross; aLoan += loan;
+        const cMar = cRevM ? (cOp / cRevM) * 100 : null;
+        aGross += gross;
         if (mp) { aMR += mp.revenue; aMN += mp.netProfit; }
         if (zp) { aZR += zp.revenue; aZN += zp.netProfit; }
         sRows.push(el("tr", {}, [
           el("td", {}, m), el("td", { class: "num" }, money(gross)),
-          spct(mMar), spct(mMar), spct(zMar), spct(zMar), spct(cOpMar), spct(cNetMar),
+          spct(mMar), spct(mMar), spct(zMar), spct(zMar), spct(cMar), spct(cMar),
         ]));
       }
       const yMMar = aMR ? (aMN / aMR) * 100 : null;
       const yZMar = aZR ? (aZN / aZR) * 100 : null;
       const yCRev = aMR + aZR, yCOp = aMN + aZN;
-      const yCOpMar  = yCRev ? (yCOp / yCRev) * 100 : null;
-      const yCNetMar = yCRev ? ((yCOp - aLoan) / yCRev) * 100 : null;
+      const yCMar = yCRev ? (yCOp / yCRev) * 100 : null;
       sRows.push(el("tr", { style: { fontWeight: "800", borderTop: "3px double var(--border)" } }, [
         el("td", {}, `${y} total (Jan–Dec)`), el("td", { class: "num" }, money(aGross)),
-        spct(yMMar), spct(yMMar), spct(yZMar), spct(yZMar), spct(yCOpMar), spct(yCNetMar),
+        spct(yMMar), spct(yMMar), spct(yZMar), spct(yZMar), spct(yCMar), spct(yCMar),
       ]));
     }
     summaryCard.appendChild(el("table", {}, [
@@ -20900,7 +20861,7 @@ routes.dashboard = function (u, params) {
       el("tbody", {}, sRows),
     ]));
     summaryCard.appendChild(el("div", { class: "muted small", style: { marginTop: "8px" } },
-      `Gross rev is total POS net sales before any deduction (VAT, COGS, overheads, OX's venue share). "op%" is operating margin — before loan interest; "net%" is after it. The company loan (600K borrowed, 750K repaid in 12 quarterly payments) hits profit only as interest: 12,500/quarter ≈ 4,167/month, and only for quarters ticked paid in Monthly Overheads → Company loan. It's charged only to Combined — so each branch's op% and net% are identical and only the Combined pair differs. All margins are measured against after-VAT revenue (gross ÷ 1.14) — the same base for both branches. OX's 10% venue share is treated as an operating cost, so it's already inside OX's op% / net% and its net profit. Maadi's 10%-of-profit fee has never been paid or recorded and is not deducted here (see the memo line in the table above). Year total rows accumulate Jan → Dec, revenue-weighted.`));
+      `Gross rev is total POS net sales before any deduction (VAT, COGS, overheads, OX's venue share). "op%" (operating margin) and "net%" are the same figure: no depreciation, interest or profit tax is tracked, and the company loan is interest-free. All margins are measured against after-VAT revenue (gross ÷ 1.14) — the same base for both branches. OX's 10% venue share is treated as an operating cost, so it's already inside OX's op% / net% and its net profit. Maadi's 10%-of-profit fee has never been paid or recorded and is not deducted here (see the memo line in the table above). Year total rows accumulate Jan → Dec, revenue-weighted.`));
   }
   secPnl.appendChild(summaryCard);
 
@@ -20972,12 +20933,12 @@ routes.dashboard = function (u, params) {
     ]));
     cashCard.appendChild(el("div", { class: "muted small", style: { marginTop: "8px" } },
       "This is a partial reconciliation, not a full cash-flow statement — it only totals what's actually been logged in Purchases, Overheads (paid), ATM/Cash Deposits, and the Bank Ledger. " +
-      "Card/POS settlement deposits aren't tracked in the app, and salary payouts aren't logged as individual transactions yet (\"Book net profit\" uses a modeled salary-split estimate, not an actual payout, and is already net of loan interest for quarters ticked paid — ~4,167/month; the principal half of each loan payment, 50,000/quarter, leaves the bank but is not a cost and is not in the columns below). " +
+      "Card/POS settlement deposits aren't tracked in the app, and salary payouts aren't logged as individual transactions yet (\"Book net profit\" uses a modeled salary-split estimate, not an actual payout; company loan repayments, 60,000/quarter, leave the bank but are not a cost and are not in the columns below). " +
       "The most common driver of a gap: \"Purchases paid\" is what actually left the till/bank for stock, while the book P&L uses a theoretical COGS (units sold × recipe cost) — if you bought more than you sold (stocking up, waste, spoilage), real cash cost runs higher than the book number shows."));
   }
   secCash.appendChild(cashCard);
 
-  let branch = branchKey((params && params.branch) || (u.branches && u.branches[0]) || "maadi");
+  let branch = branchKey((params && params.branch) || pickedBranch(["maadi","ox","events"], (u.branches && u.branches[0]) || "maadi"));
   if (isHiddenBranch(branch)) branch = "maadi";
   // Multi-month range — default to latest available month (or current)
   const _defaultMonth = latestSalesMonth || (new Date()).toISOString().slice(0,7);
@@ -20986,7 +20947,7 @@ routes.dashboard = function (u, params) {
   const _sel = window._dashSel;
   let monthFrom = (params && params.month) || (_sel && _sel.from) || _defaultMonth;
   let monthTo   = (params && params.month) || (_sel && _sel.to)   || _defaultMonth;
-  if (!(params && params.branch) && _sel && _sel.branch && !isHiddenBranch(_sel.branch)) branch = _sel.branch;
+  if (!(params && params.branch) && _sel && _sel.branch && !isHiddenBranch(_sel.branch)) branch = pickedBranch(["maadi","ox","events"], _sel.branch);
 
   const nav = makeBranchPicker(["maadi","ox","zawya","events"], () => branch, b => { branch = b; eventCard.style.display = b === "events" ? "" : "none"; draw(); });
   secBranch.appendChild(nav);
@@ -22340,7 +22301,7 @@ routes.cleaning_log_new = function (u) {
   const wrap = el("div", {});
   wrap.appendChild(header(T("Cleaning Log","سجل النظافة"), T("Upload a photo of the completed cleaning checklist for this shift.","ارفع صورة لقائمة تحقق النظافة المكتملة لهذا الشيفت.")));
 
-  let branch = u.branches[0];
+  let branch = pickedBranch(u.branches);
   let date   = new Date().toISOString().slice(0,10);
   let note   = "";
   const branchPicker = makeBranchPicker(u.branches, () => branch, b => { branch = b; });
@@ -22502,7 +22463,7 @@ routes.signin_stamp_new = function (u) {
   // Owner may have no branches assigned — they still need both to clock in for staff.
   const stampBranches = (u.branches && u.branches.length) ? u.branches
     : (u.role === "owner" ? activeBranches() : []);
-  let branch   = stampBranches[0];
+  let branch   = pickedBranch(stampBranches);
   let note     = "";
 
   // Owner / head barista can clock in on behalf of another barista (e.g. their phone died).
@@ -26986,7 +26947,9 @@ function openPrompt({ title, fields, onSubmit, extraButtons }) {
       toast(missing.requiredMsg || T(`Please fill in: ${missing.label}`, `من فضلك املأ: ${missing.label}`), "error");
       return;
     }
-    $("#modal-root").innerHTML = ""; await onSubmit(vals);
+    $("#modal-root").innerHTML = "";
+    fields.forEach(f => { if (f.key === "branch" && f.type === "select" && vals.branch !== f.value) rememberBranch(vals.branch); });
+    await onSubmit(vals);
   } }, "Save"));
   if (Array.isArray(extraButtons)) {
     for (const b of extraButtons) {
@@ -31242,7 +31205,7 @@ routes.inventory_engine = function(u) {
   const thresholds = () => (cfg().thresholds || {});
   const engSettings = () => (cfg().settings || {});
 
-  let activeBranch = (u.branches && u.branches[0]) || "maadi";
+  let activeBranch = pickedBranch(u.branches, (u.branches && u.branches[0]) || "maadi");
 
   // Helper: format days number
   const fmtDays = d => !isFinite(d) || d > 999 ? "∞" : d.toFixed(1) + "d";
@@ -31455,6 +31418,7 @@ routes.inventory_engine = function(u) {
     const branchSel = el("select", { style: { fontSize: "13px", padding: "6px 10px" } });
     for (const b of allBranches()) { const o = el("option", { value: b }, branchLabel(b)); branchSel.appendChild(o); }
     branchSel.value = activeBranch;
+    branchSel.addEventListener("change", () => rememberBranch(branchSel.value));
 
     const monthInp = el("input", { type: "month", style: { fontSize: "13px", padding: "6px 10px" } });
     monthInp.value = new Date().toISOString().slice(0, 7);
