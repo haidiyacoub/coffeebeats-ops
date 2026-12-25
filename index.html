@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261223-395 -->
+<!-- CB_BUILD:20261225-500 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261223-395";
+  var BUILD = "20261225-500";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -13291,6 +13291,7 @@ routes.penalties = function (u) {
         onClick: () => {
           if (!confirm(T(`Delete penalty ${money(r.amount)} for ${r.barista}? You can undo below.`, `حذف خصم ${money(r.amount)} لـ ${r.barista}؟ يمكنك التراجع أدناه.`))) return;
           state.penalties = state.penalties.filter(x => x.id !== r.id);
+          recordDeletion(r.id);
           state.deleted_penalties.unshift({ ...r, deleted_at: now(), deleted_by: currentUser()?.name || "?" });
           state.deleted_penalties = state.deleted_penalties.slice(0, 20); // keep last 20
           saveState();
@@ -14786,6 +14787,9 @@ function coverDaysFor(uid, month) {
   return { out: cv.filter(c => c.absent === uid).length, in: cv.filter(c => c.cover === uid).length };
 }
 
+// From this month a day off the roster is ordinary annual leave (1 day's pay past the 4 free), requested
+// or not. A no-show is only someone who IS rostered and didn't clock in. Earlier months keep the old ×3.
+const OFF_ROSTER_IS_ANNUAL_FROM = "2026-12";
 function annualLeaveOverage(uid, month, salary) {
   const FREE_DAYS = 4;
   const toDate = s => { const [yy, mm, dd] = s.split("-").map(Number); return new Date(yy, mm - 1, dd); };
@@ -14812,7 +14816,7 @@ function annualLeaveOverage(uid, month, salary) {
   // The first 4 days off are free. After that a day that was requested AND approved costs 1 day's
   // pay; a day off with no request/approval (just not on the roster) is a no-show: 3 days' pay.
   let deductDays = Math.max(0, -free), noShowDays = 0;
-  days.slice(Math.max(0, free)).forEach(x => { if (x.kind === "schedule") { noShowDays++; deductDays += 3; } else deductDays += 1; });
+  days.slice(Math.max(0, free)).forEach(x => { if (x.kind === "schedule" && month < OFF_ROSTER_IS_ANNUAL_FROM) { noShowDays++; deductDays += 3; } else deductDays += 1; });
   let amount = Math.round((Number(salary) || 0) / 30 * deductDays * 100) / 100;
   // Owner can waive a barista's overage for a month (state.leave_overage_waivers) — amount drops to 0.
   const waiver = (state.leave_overage_waivers || []).find(w => w.user_id === uid && w.month === month);
@@ -14832,6 +14836,10 @@ function annualLeaveOverage(uid, month, salary) {
 const SCHEDULE_RULES_START = "2026-10-11";
 function _schedBranches(user) {
   const b = (user.branches || []).map(x => String(x).toLowerCase()).filter(x => allBranches().includes(x));
+  // OX took over from Zawya: staff still listed under Zawya work there, so an OX day counts for them
+  // even when Maadi is closed.
+  // (Read the raw list: the hidden Zawya branch is no longer in allBranches().)
+  if ((user.branches || []).some(x => String(x).toLowerCase() === "zawya") && !b.includes("ox") && allBranches().includes("ox")) b.push("ox");
   return b.length ? b : tradingBranches();
 }
 function scheduleDayOffs(uid, month) {
@@ -23780,6 +23788,32 @@ routes.leave_new = function (u) {
 // Owner + Head Barista: see all leaves, can approve or reject pending ones.
 // Barista: sees only their own leaves, can cancel pending ones.
 // ==============================================================
+// Owner / head barista: turn annual leave (a request, or a day simply off the roster) into sick leave.
+// Sick costs ¼ day per day and no longer uses the 4 free annual days.
+function markAsSickLeave(person, from, to, leave) {
+  const s = stamp();
+  if (!leave) {
+    leave = { id: uuid(), user_id: person.id, user_name: person.name, from_date: from, to_date: to, reason: "",
+      requested_by: s.by, requested_by_name: s.by_name, requested_at: s.at };
+    state.leaves.push(leave);
+  }
+  Object.assign(leave, { type: "sick", status: "approved", reviewed_by: s.by, reviewed_by_name: s.by_name,
+    reviewed_at: s.at, review_note: "Changed to sick leave", updated_at: s.at });
+  state.sick_leave_deductions = state.sick_leave_deductions || [];
+  if (!state.sick_leave_deductions.some(x => x.leave_id === leave.id)) {
+    const days = Math.round((new Date(leave.to_date) - new Date(leave.from_date)) / 86400000) + 1;
+    const month = leave.from_date.slice(0, 7);
+    state.sick_leave_deductions.push({ id: uuid(), leave_id: leave.id, user_id: leave.user_id, barista: leave.user_name,
+      days, amount: Math.round((getSalaryForMonth(leave.user_id, month) / 30 / 4) * days * 100) / 100,
+      date: leave.from_date, month, note: leave.reason || "Sick leave", by: s.by, by_name: s.by_name, at: s.at });
+  }
+  saveState();
+}
+function sickDeductionTotal(uid, month) {
+  return (state.sick_leave_deductions || []).filter(x => x.user_id === uid && (x.month || (x.date || "").slice(0, 7)) === month)
+    .reduce((s, r) => s + (Number(r.amount) || 0), 0);
+}
+
 routes.leave_list = function (u) {
   autoApproveSickLeaves();
   const wrap = el("div", {});
@@ -24012,6 +24046,15 @@ routes.leave_list = function (u) {
         card.appendChild(revokeBtn);
       }
 
+      if (canManage && leave.type === "annual" && (leave.status === "approved" || leave.status === "pending")) {
+        card.appendChild(el("button", { class: "btn ghost", style: { marginTop: "8px", width: "auto" }, onClick: () => {
+          if (!confirm(T(`Change ${leave.user_name}'s leave (${leave.from_date} → ${leave.to_date}) to sick leave? ¼ day per day is deducted and it no longer uses annual leave.`, `تحويل إجازة ${leave.user_name} (${leave.from_date} → ${leave.to_date}) إلى إجازة مرضية؟ يُخصم ربع يوم عن كل يوم ولا تُحسب من السنوية.`))) return;
+          markAsSickLeave(null, null, null, leave);
+          toast(T("Changed to sick leave ✓", "تم التحويل إلى إجازة مرضية ✓"));
+          render();
+        } }, T("🤒 Change to sick leave", "🤒 تحويل إلى مرضية")));
+      }
+
       // Owner-only: edit or permanently delete any leave request, regardless of status.
       if (u.role === "owner") {
         state.deleted_leaves = state.deleted_leaves || [];
@@ -24129,7 +24172,7 @@ routes.leave_list = function (u) {
         const sickDays   = own.filter(l => l.type === "sick").reduce((s,l) => s + leaveDaysInMonth(l, summaryMonth), 0);
         const salary = getSalaryForMonth(p.id, summaryMonth);
         const over = annualLeaveOverage(p.id, summaryMonth, salary); // { freeDays, usedDays, excessDays, amount }
-        return { name: p.name, schedDays, annualDays, sickDays, totalDays: annualDays + sickDays,
+        return { uid: p.id, name: p.name, schedDays, annualDays, sickDays, totalDays: annualDays + sickDays,
                  freeDays: over.freeDays, excessDays: over.excessDays, noShowDays: over.noShowDays, deduction: over.amount };
       }).sort((a,b) => b.totalDays - a.totalDays || a.name.localeCompare(b.name));
 
@@ -24165,6 +24208,18 @@ routes.leave_list = function (u) {
           annualLine.appendChild(el("span", {}, T(` · 🤒 ${r.sickDays} sick`, ` · 🤒 ${r.sickDays} مرضية`)));
           if (r.schedDays.length) annualLine.appendChild(el("div", { class: "muted small" },
             T(`📅 ${r.schedDays.length} not on the schedule: ${r.schedDays.map(d => d.slice(8)).join(", ")}`, `📅 ${r.schedDays.length} غير مُدرج في الجدول: ${r.schedDays.map(d => d.slice(8)).join("، ")}`)));
+
+          if (r.schedDays.length) {
+            const chips = el("div", { style: { display: "flex", flexWrap: "wrap", gap: "6px", marginTop: "6px" } });
+            for (const ds of r.schedDays) chips.appendChild(el("button", { class: "btn ghost", style: { width: "auto", padding: "4px 8px", fontSize: "12px" }, onClick: () => {
+              if (!confirm(T(`Mark ${ds} as sick leave for ${r.name}? ¼ day is deducted and it no longer uses annual leave.`, `تسجيل ${ds} إجازة مرضية لـ ${r.name}؟ يُخصم ربع يوم ولا يُحسب من السنوية.`))) return;
+              markAsSickLeave({ id: r.uid, name: r.name }, ds, ds);
+              toast(T("Changed to sick leave ✓", "تم التحويل إلى إجازة مرضية ✓"));
+              render();
+            } }, `🤒 ${ds.slice(8)}`));
+            annualLine.appendChild(chips);
+            annualLine.appendChild(el("div", { class: "muted small" }, T("Tap a date to change it to sick leave.", "اضغط على التاريخ لتحويله إلى إجازة مرضية.")));
+          }
 
           list.appendChild(el("div", { class: "kv", style: { alignItems: "center" } }, [
             el("div", { class: "k" }, [
@@ -25757,7 +25812,7 @@ routes.handbook = function (u) {
         { type: "bullets", items: [
           "Every barista gets <strong>4 paid annual leave days per calendar month</strong>.",
           "Any approved annual leave day beyond the 4th in that same calendar month is unpaid — <strong>one full day's salary is deducted automatically</strong> from that month's payroll (daily rate = monthly salary ÷ 30) for every day past the 4th.",
-          "Days you are simply not on the submitted weekly schedule also count toward the 4 free days; each one beyond the 4th is treated as a no show — 3 days' pay.",
+          "From 1 December 2026, any day you are not on the submitted weekly schedule counts as annual leave, even if you did not request it: each one beyond the 4th costs 1 day's pay. A no show is only a day you ARE on the schedule and did not clock in. The owner or head barista can change an annual leave day to sick leave (Leave Requests → Leaves by Month).",
           "A shift someone else stamped for (a cover) counts as 1 day off your balance; a shift you covered adds 1 day to your balance.",
           "The free-day count resets at the start of each calendar month and does not carry over or accumulate.",
           "Sick leave is separate and unaffected by this rule — it is auto-approved instantly with a ¼-day deduction per sick day, as recorded in HR.",
@@ -25778,7 +25833,7 @@ routes.handbook = function (u) {
         { type: "bullets", items: [
           "يحصل كل بريستا على <strong>4 أيام إجازة سنوية مدفوعة لكل شهر ميلادي</strong>.",
           "أي يوم إجازة سنوية معتمد بعد اليوم الرابع في نفس الشهر يكون بدون أجر — <strong>يُخصم يوم كامل من الراتب تلقائياً</strong> من رواتب ذلك الشهر (أجر اليوم = الراتب الشهري ÷ 30) عن كل يوم بعد الرابع.",
-          "الأيام التي لا يكون اسمك فيها في الجدول الأسبوعي المقدَّم تُحتسب أيضاً من الأيام الأربعة المجانية؛ وكل يوم بعد الرابع يُعتبر غياباً (no show) — خصم 3 أيام.",
+          "من 1 ديسمبر 2026، أي يوم لا يكون اسمك فيه في الجدول الأسبوعي المقدَّم يُحتسب إجازة سنوية حتى لو لم تطلبها: كل يوم بعد الرابع يُخصم عنه أجر يوم واحد. الغياب (no show) هو فقط يوم اسمك فيه في الجدول ولم تسجّل حضورك. ويمكن للمالك أو رئيس البريستا تحويل يوم الإجازة السنوية إلى مرضية (طلبات الإجازة ← الإجازات الشهرية).",
           "الشيفت الذي سجّل بصمته شخص آخر (تغطية) يُحتسب يوماً واحداً من رصيدك؛ والشيفت الذي غطّيته يُضيف يوماً إلى رصيدك.",
           "يُعاد ضبط عدد الأيام المجانية في بداية كل شهر ميلادي ولا يتراكم أو يُرحَّل.",
           "الإجازة المرضية منفصلة ولا تتأثر بهذه القاعدة — تُعتمد فوراً مع خصم ربع يوم لكل يوم مرضي، كما هو مسجّل في الموارد البشرية.",
@@ -25818,7 +25873,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "3. Missing daily logs — ¼ day each (automatic, from 1 Nov 2026)" },
         { type: "bullets", items: ["Waste log: the barista on the LAST shift of the day (who also does the Shift Close) is charged if no waste entry is recorded for that branch and day. \"No waste\" counts as an entry.", "Cleaning log: the barista who STARTS the day (morning shift) is charged if no cleaning log is submitted for that branch and day.", "If the log is added later, the deduction is withdrawn."] },
         { type: "subheader", text: "4. Leave" },
-        { type: "bullets", items: ["Annual leave: 4 paid days off per calendar month.", "A day off you REQUESTED and that was APPROVED: each one beyond the 4th costs 1 day's pay.", "A day off you did NOT request (you are simply not on the submitted weekly schedule and there is no approved leave): each one beyond the 4th is a no show — 3 days' pay.", "Submitting an annual or sick leave takes your name off the roster for those days automatically, and the head barista and owner are alerted by email to arrange cover. If the leave is rejected, cancelled or revoked, you go back on the roster.", "Sick leave: ¼ day per sick day. Sick days do not count toward the 4 annual days.", "Shift covers move days between balances as explained above."] },
+        { type: "bullets", items: ["Annual leave: 4 paid days off per calendar month.", "A day off you REQUESTED and that was APPROVED: each one beyond the 4th costs 1 day's pay.", "A day off you did NOT request (you are not on the submitted weekly schedule) is also annual leave: each one beyond the 4th costs 1 day's pay. A no show is only a day you are on the schedule and did not clock in — 3 days' pay. The owner or head barista can change annual leave to sick leave.", "Submitting an annual or sick leave takes your name off the roster for those days automatically, and the head barista and owner are alerted by email to arrange cover. If the leave is rejected, cancelled or revoked, you go back on the roster.", "Sick leave: ¼ day per sick day. Sick days do not count toward the 4 annual days.", "Shift covers move days between balances as explained above."] },
         { type: "subheader", text: "5. Conduct (logged by the owner / head barista)" },
         { type: "bullets", items: ["Not following the rules, or not updating the app/site as required: ½ day.", "Hygiene or uniform violation: ½ day.", "A no show logged by hand rather than by the automatic check: 3 days.", "From your 2nd conduct penalty in a month, every further conduct penalty that month is doubled."] },
         { type: "subheader", text: "6. Schedule and leadership duties" },
@@ -25842,7 +25897,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "3. السجلات اليومية المفقودة — ربع يوم لكل منها (تلقائي، من 1 نوفمبر 2026)" },
         { type: "bullets", items: ["سجل الهدر: يُخصم من الباريستا في آخر شيفت من اليوم (وهو من يقوم بإغلاق الشيفت) إذا لم يُسجَّل أي إدخال هدر لذلك الفرع واليوم. إدخال \"لا هدر\" يُحتسب.", "سجل النظافة: يُخصم من الباريستا الذي يبدأ اليوم (الشيفت الصباحي) إذا لم يُقدَّم سجل نظافة لذلك الفرع واليوم.", "إذا أُضيف السجل لاحقاً يُسحب الخصم."] },
         { type: "subheader", text: "4. الإجازات" },
-        { type: "bullets", items: ["الإجازة السنوية: 4 أيام مدفوعة في كل شهر ميلادي.", "يوم إجازة قمت بطلبه وتم اعتماده: كل يوم بعد الرابع يُخصم عنه أجر يوم واحد.", "يوم إجازة لم تطلبه (أي أن اسمك ليس في الجدول الأسبوعي المقدَّم ولا توجد إجازة معتمدة): كل يوم بعد الرابع يُعتبر غياباً no show — خصم 3 أيام.", "عند تقديم إجازة سنوية أو مرضية يُزال اسمك تلقائياً من الجدول في تلك الأيام، ويصل تنبيه بالبريد إلى رئيس البريستا والمالك لترتيب البديل. وإذا رُفضت الإجازة أو أُلغيت أو سُحب اعتمادها يعود اسمك إلى الجدول.", "الإجازة المرضية: ربع يوم لكل يوم مرضي. الأيام المرضية لا تُحتسب من الأيام السنوية الأربعة.", "التغطيات تنقل الأيام بين الأرصدة كما هو موضّح أعلاه."] },
+        { type: "bullets", items: ["الإجازة السنوية: 4 أيام مدفوعة في كل شهر ميلادي.", "يوم إجازة قمت بطلبه وتم اعتماده: كل يوم بعد الرابع يُخصم عنه أجر يوم واحد.", "يوم إجازة لم تطلبه (أي أن اسمك ليس في الجدول الأسبوعي المقدَّم) يُحتسب أيضاً إجازة سنوية: كل يوم بعد الرابع يُخصم عنه أجر يوم واحد. الغياب no show هو فقط يوم اسمك فيه في الجدول ولم تسجّل حضورك — خصم 3 أيام. ويمكن للمالك أو رئيس البريستا تحويل السنوية إلى مرضية.", "عند تقديم إجازة سنوية أو مرضية يُزال اسمك تلقائياً من الجدول في تلك الأيام، ويصل تنبيه بالبريد إلى رئيس البريستا والمالك لترتيب البديل. وإذا رُفضت الإجازة أو أُلغيت أو سُحب اعتمادها يعود اسمك إلى الجدول.", "الإجازة المرضية: ربع يوم لكل يوم مرضي. الأيام المرضية لا تُحتسب من الأيام السنوية الأربعة.", "التغطيات تنقل الأيام بين الأرصدة كما هو موضّح أعلاه."] },
         { type: "subheader", text: "5. السلوك (يسجّله المالك / رئيس البريستا)" },
         { type: "bullets", items: ["عدم الالتزام بالقواعد أو عدم تحديث التطبيق/الموقع كما هو مطلوب: نصف يوم.", "مخالفة النظافة الشخصية أو الزي الموحد: نصف يوم.", "غياب مُسجَّل يدوياً وليس عبر الفحص التلقائي: 3 أيام.", "من خصم السلوك الثاني في الشهر، يُضاعَف كل خصم سلوك لاحق في ذلك الشهر."] },
         { type: "subheader", text: "6. مهام الجدول والقيادة" },
@@ -27156,6 +27211,7 @@ routes.app_guide = function (u) {
         "<strong>Sick Leave:</strong> tap Submit — the leave is approved instantly and a ¼-day salary deduction is applied automatically per sick day. No approval needed.",
         "<strong>Annual Leave:</strong> tap Submit — a notification email is sent to the head barista. Leave is not confirmed until you receive approval.",
         "<strong>4 free days per month:</strong> you get 4 paid annual leave days every calendar month. Any approved annual leave day after the 4th in that same month deducts one full day's salary automatically.",
+        "<strong>Days off the schedule</strong> count as annual leave too. Owner / head barista: <strong>Leave Requests → Leaves by Month</strong> — tap a date to change it to sick leave, or use <strong>Change to sick leave</strong> on a request.",
         "You can track your request status and cancel it in <strong>My Leaves</strong>.",
       ],
       ar_steps: [
@@ -27166,6 +27222,7 @@ routes.app_guide = function (u) {
         "<strong>الإجازة المرضية:</strong> اضغط إرسال — تُعتمد فوراً وتُطبَّق خصومة ربع يوم تلقائياً عن كل يوم مرضي. لا تحتاج موافقة.",
         "<strong>الإجازة السنوية:</strong> اضغط إرسال — يُرسل إشعار بريد إلكتروني لرئيس البريستا. الإجازة غير مؤكدة حتى تحصل على موافقة.",
         "<strong>4 أيام مجانية شهرياً:</strong> تحصل على 4 أيام إجازة سنوية مدفوعة كل شهر ميلادي. أي يوم إجازة سنوية معتمد بعد اليوم الرابع في نفس الشهر يُخصم منه يوم كامل من الراتب تلقائياً.",
+        "<strong>الأيام خارج الجدول</strong> تُحتسب إجازة سنوية أيضاً. المالك / رئيس البريستا: <strong>طلبات الإجازة ← الإجازات الشهرية</strong> — اضغط على التاريخ لتحويله إلى مرضية، أو استخدم <strong>تحويل إلى مرضية</strong> على الطلب.",
         "يمكنك متابعة حالة طلبك وإلغاؤه في <strong>إجازاتي</strong>.",
       ],
     },
@@ -29968,7 +30025,8 @@ routes.my_hr = function(u, params) {
     const loanSum  = loanList.reduce((s, r) => s + (Number(r.amount) || 0), 0);
     const annualOver = annualLeaveOverage(uid, selMonth, salary);
     const annualSum   = annualOver.amount;
-    const netDue   = Math.max(0, salary + otSum - penTot - loanSum - annualSum);
+    const sickSum  = sickDeductionTotal(uid, selMonth);
+    const netDue   = Math.max(0, salary + otSum - penTot - loanSum - sickSum - annualSum);
     const netColor = netDue >= salary ? "var(--ok)" : netDue >= salary * 0.85 ? "var(--warn)" : "var(--bad)";
 
     // Section A — Pay Summary
@@ -29981,6 +30039,7 @@ routes.my_hr = function(u, params) {
       [isAR ? "الخصومات الأخرى" : "Other penalties", "−" + money(penSum), penSum > 0 ? "var(--bad)" : ""],
       [isAR ? "سلف" : "Loans", "−" + money(loanSum), loanSum > 0 ? "var(--warn)" : ""],
     ];
+    if (sickSum > 0) rows.push([isAR ? "الإجازة المرضية" : "Sick leave", "−" + money(sickSum), "var(--bad)"]);
     if (annualSum > 0) {
       rows.push([
         isAR ? `تجاوز الإجازة السنوية (${annualOver.excessDays} يوم بعد ${annualOver.freeDays} مجانية${annualOver.noShowDays ? `، ${annualOver.noShowDays} غياب عن الجدول = عدم حضور ×3` : ""})` : `Annual leave overage (${annualOver.excessDays}d beyond ${annualOver.freeDays} free${annualOver.noShowDays ? `, ${annualOver.noShowDays} off-roster = no-show ×3` : ""})`,
@@ -30231,7 +30290,7 @@ routes.staff_hr = function(u) {
       const loanSum = state.salary_loans.filter(x => x.user_id === p.id && monthFn(x)).reduce((s, r) => s + (Number(r.amount) || 0), 0);
       const annualOver = annualLeaveOverage(p.id, selMonth, salary);
       const annualSum  = annualOver.amount;
-      const netDue  = Math.max(0, salary + otSum - penTot - loanSum - annualSum);
+      const netDue  = Math.max(0, salary + otSum - penTot - loanSum - sickDeductionTotal(p.id, selMonth) - annualSum);
       const scores  = kpiGetUserScores(p.id);
       const kpiTotal = scores ? kpiCalcTotal(scores) : 0;
       const thisYear = selMonth.slice(0, 4);
