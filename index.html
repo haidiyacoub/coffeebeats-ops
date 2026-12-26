@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261225-500 -->
+<!-- CB_BUILD:20261226-520 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261225-500";
+  var BUILD = "20261226-520";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -4271,9 +4271,46 @@ function cardShare(branch) {
 const itemCardFee = (priceInclVat, branch) => (Number(priceInclVat) || 0) * CARD_FEE_RATE * cardShare(branch);
 let _cpUsageMemo = null;
 const _cpNrm = (x) => String(x || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
-function lastSnapshotTs() {
-  const snaps = (state.snapshots || []).slice().sort((a, b) => a.created_at.localeCompare(b.created_at));
-  return snaps.length ? snaps[snaps.length - 1].created_at : null;
+// A count is the starting point ONLY for the branch it was taken in. Every snapshot also carries copies of the
+// other branches' old numbers; treating those as fresh wiped that branch's purchases and sales since its own count.
+// baseline_for lists extra branches a snapshot really did set; older combined snapshots count for every branch.
+function branchSnapshots(branch) {
+  return (state.snapshots || []).filter(s => {
+    const b = _snapBranch(s);
+    if (b === branch || (s.baseline_for || []).includes(branch)) return true;
+    return !ALL_BRANCHES.includes(b) && (s.entries || []).some(e => e.branch === branch);
+  }).sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)));
+}
+// Every branch's own latest numbers — what a new count carries over for the rows it doesn't change.
+function carriedCounts() {
+  const byKey = {};
+  for (const br of ALL_BRANCHES) {
+    const last = branchSnapshots(br).slice(-1)[0];
+    if (last) for (const e of last.entries) if (e.branch === br) byKey[br + "|" + e.item_id] = Number(e.qty) || 0;
+  }
+  return byKey;
+}
+// A new count becomes the starting point for the WHOLE branch, so every item that was not counted has to
+// carry its current expected stock (last count + purchases − waste − sales …), not its old counted number.
+// Returns false, changing nothing, when up-to-date sales can't be loaded for a partial count.
+async function carryUncounted(byKey, branch, countedIds) {
+  const counted = new Set(countedIds);
+  const rest = state.items.filter(it => !counted.has(it.id));
+  if (!rest.length) return true;
+  await Promise.all([loadCpCatalog(), loadCpSales(true)]);
+  if (_cp.failed) return false;
+  const now = computeStock(branch);
+  for (const it of rest) byKey[branch + "|" + it.id] = Math.round((Number(now[it.id]) || 0) * 100) / 100;
+  return true;
+}
+const UNCOUNTED_OFFLINE_MSG = () => T("Couldn't load the latest sales, so nothing was saved. Check the connection and try again, or count every item.",
+  "تعذر تحميل آخر المبيعات، فلم يتم الحفظ. تأكد من الاتصال وحاول مرة أخرى، أو اجرد كل الأصناف.");
+// With a branch: when that branch was last counted. Without: the oldest of the trading branches' last counts
+// (how far back Counterpoint sales must be loaded).
+function lastSnapshotTs(branch) {
+  const ts = (branch ? [branch] : ["maadi", "ox"])
+    .map(b => branchSnapshots(b).slice(-1)[0]).filter(Boolean).map(s => s.created_at).sort();
+  return ts[0] || null;
 }
 async function loadCpSales(force) {
   if (_cp.loading) return _cp.loading;
@@ -4294,8 +4331,10 @@ async function loadCpSales(force) {
         if (/\box\b/i.test(nm)) _cp.locIds.ox = d.id;   // Ox opens 25 Nov 2026, replacing Zawya (closes 24 Nov)
       });
       _cp.sales = salesSnap.docs.map(d => d.data());
+      _cp.failed = !!(salesSnap.metadata && salesSnap.metadata.fromCache);   // offline copy: may miss sales
     } catch (e) {
       _cp.sales = _cp.sales || [];   // no access / offline: ops stock simply isn't sales-adjusted
+      _cp.failed = true;
     }
     _cp.at = Date.now(); _cp.ver++; _cp.loading = null;
   })();
@@ -4558,8 +4597,8 @@ async function buildVarianceByItem({ branch, fromDay, toDay, theoRows, unitCost,
     const cost = unitCost(it.id);
     const diff = byCounts - bySales;
     const v = cost != null ? diff * cost : null;
-    // Not counted at close: the closing figure is just the opening carried over, so "used by counts" is only
-    // what was bought. Shown apart and kept out of the total — it isn't a measured variance.
+    // Not counted at close: the closing figure is the expected stock (older counts: the opening carried over),
+    // not a measurement. Shown apart and kept out of the total — it isn't a measured variance.
     if (t.counted === false) { uncounted.push({ it, t, byCounts, bySales, diff, cost, v }); continue; }
     if (v != null) { totVar += v; totCounts += byCounts * cost; totSales += bySales * cost; }
     rows.push({ it, t, byCounts, bySales, diff, cost, v });
@@ -4592,7 +4631,7 @@ async function buildVarianceByItem({ branch, fromDay, toDay, theoRows, unitCost,
   if (uncounted.length) {
     const det = el("details", { style: { marginTop: "10px" } });
     det.appendChild(el("summary", { class: "muted small", style: { cursor: "pointer", color: "var(--warn)" } },
-      `⚠ ${uncounted.length} item(s) not counted at close — not in the total above (their closing is the opening carried over, so "used" is just what was bought). Count them next time to measure them.`));
+      `⚠ ${uncounted.length} item(s) not counted at close — not in the total above (their closing is the app's expected stock, not a measured number). Count them next time to measure them.`));
     const t2 = el("table", { class: "tbl", style: { width: "100%", fontSize: "12px", marginTop: "6px", opacity: "0.8" } });
     t2.appendChild(tbl.firstChild.cloneNode(true));
     addRows(t2, uncounted);
@@ -4827,9 +4866,8 @@ async function cbSyrupRenames(u) {
 }
 
 function computeStock(branch) {
-  // start from latest snapshot
-  const snaps = state.snapshots.slice().sort((a,b) => a.created_at.localeCompare(b.created_at));
-  const last = snaps[snaps.length - 1];
+  // start from this branch's own latest count
+  const last = branchSnapshots(branch).slice(-1)[0];
   const stock = {};
   for (const it of state.items) stock[it.id] = 0;
   if (last) for (const e of last.entries) if (e.branch === branch) stock[e.item_id] = Number(e.qty) || 0;
@@ -4888,9 +4926,8 @@ function branchSnapshotEntries(snap, branch, itemId) {
   return entry ? Number(entry.qty) || 0 : null;
 }
 function computeDailyUsage(itemId, branch) {
-  const snaps = state.snapshots.slice().sort((a,b) => a.created_at.localeCompare(b.created_at));
-  // find the last two snapshots that have an entry for this branch+item
-  const relevant = snaps.filter(s => branchSnapshotEntries(s, branch, itemId) !== null);
+  // find the last two counts of this branch that have an entry for this item
+  const relevant = branchSnapshots(branch).filter(s => branchSnapshotEntries(s, branch, itemId) !== null);
   if (relevant.length < 2) return 0;
   const prev = relevant[relevant.length - 2];
   const curr = relevant[relevant.length - 1];
@@ -8930,7 +8967,7 @@ routes.snapshot_new = function (u) {
   function draw() {
     list.innerHTML = "";
     const stock = computeStock(branch);
-    const cpu = branch === "maadi" && _cp.sales && _cp.sales.length ? cpSalesUsage(lastSnapshotTs() || "") : null;
+    const cpu = branch === "maadi" && _cp.sales && _cp.sales.length ? cpSalesUsage(lastSnapshotTs(branch) || "") : null;
     salesNote.textContent = cpu
       ? T(`Expected stock already subtracts ${cpu.sales} Counterpoint sale(s) since the last count.`, `المخزون المتوقع يخصم ${cpu.sales} عملية بيع من Counterpoint منذ آخر جرد.`)
       : "";
@@ -9072,14 +9109,19 @@ routes.snapshot_new = function (u) {
     draw();
   }
 
-  function submit() {
+  let submitting = false;
+  async function submit() {
+    if (submitting) return;
+    submitting = true;
+    try { await submitCount(); } finally { submitting = false; }
+  }
+  async function submitCount() {
     // Build snapshot entries: carry over the OTHER branches' latest counts unchanged,
     // replace THIS branch's values with inputs. Only rows where the user actually typed
-    // something are applied — blank inputs mean "no count taken for this item".
-    const s = stamp();
-    const latest = state.snapshots.slice().sort((a,b) => a.created_at.localeCompare(b.created_at)).slice(-1)[0];
-    const byKey = {};
-    if (latest) for (const e of latest.entries) byKey[e.branch + "|" + e.item_id] = Number(e.qty) || 0;
+    // something are applied — blank inputs mean "no count taken for this item", so it keeps
+    // its current expected stock.
+    const latest = branchSnapshots(branch).slice(-1)[0];
+    const byKey = carriedCounts();
     let counted = 0;
     const countedIds = [];
     for (const it of state.items) {
@@ -9091,6 +9133,8 @@ routes.snapshot_new = function (u) {
       }
     }
     if (counted === 0) { toast(T("Type at least one count first","أدخل عدداً واحداً على الأقل"), "error"); return; }
+    if (!(await carryUncounted(byKey, branch, countedIds))) { toast(UNCOUNTED_OFFLINE_MSG(), "error"); return; }
+    const s = stamp();
     const entries = [];
     for (const [k, v] of Object.entries(byKey)) {
       const [br, id] = k.split("|"); entries.push({ branch: br, item_id: id, qty: v });
@@ -9463,14 +9507,18 @@ async function importInventoryStatusXlsx(file, u, onDone) {
   if (!plan.some(p => p.counts.length)) return toast(T("No filled-in \"New count\" cells found for your branches","لا توجد خلايا \"New count\" معبّأة لفروعك"), "error");
   const msg = plan.map(p => `${branchLabel(p.branch)}: ${p.counts.length} item count(s)` + (p.skipped ? ` (${p.skipped} row(s) skipped — unknown item or bad number)` : "")).join("\n");
   if (!confirm(T("Apply these counts as of today?\n\n", "تطبيق هذه الأعداد اعتباراً من اليوم؟\n\n") + msg)) return;
+  // Work out every branch before saving any of them, so a failed sales load saves nothing.
+  for (const p of plan) {
+    if (!p.counts.length) continue;
+    p.current = {};
+    if (!(await carryUncounted(p.current, p.branch, p.counts.map(c => c.item.id)))) return toast(UNCOUNTED_OFFLINE_MSG(), "error");
+  }
   const s = stamp();
   const asOf = new Date().toISOString().slice(0, 10);
   for (const p of plan) {
     if (!p.counts.length) continue;
-    // carry over the latest known values for every branch, replace this branch's counted items
-    const latest = state.snapshots.slice().sort((a, b) => a.created_at.localeCompare(b.created_at)).slice(-1)[0];
-    const byKey = {};
-    if (latest) for (const e of latest.entries) byKey[e.branch + "|" + e.item_id] = Number(e.qty) || 0;
+    // carry over each branch's own latest values, then this branch's current stock and counted items
+    const byKey = Object.assign(carriedCounts(), p.current);
     for (const c of p.counts) byKey[p.branch + "|" + c.item.id] = c.qty;
     const entries = Object.entries(byKey).map(([k, v]) => { const [br, id] = k.split("|"); return { branch: br, item_id: id, qty: v }; });
     state.snapshots.push({
@@ -16499,12 +16547,12 @@ routes.counterpoint_stock = function (u) {
       ]) : null,
     ].filter(Boolean)));
 
-    const cpu = cpSalesUsage(lastSnapshotTs() || "", branch);
+    const cpu = cpSalesUsage(lastSnapshotTs(branch) || "", branch);
     const unm = Object.entries(cpu.unmatched).filter(([, n]) => n).sort((a, b) => b[1] - a[1]);
     body.appendChild(el("div", { class: "card", style: { marginBottom: "12px", fontSize: "13px" } }, [
       el("strong", {}, "Sales deducted from ops stock"),
       el("div", { class: "muted", style: { marginTop: "2px" } },
-        `${cpu.sales} sale(s) / ${cpu.lines} line(s) since the last count (${lastSnapshotTs() ? new Date(lastSnapshotTs()).toLocaleString() : "no count yet"}). ${cpu.fromCp} line(s) used Counterpoint recipes.`),
+        `${cpu.sales} sale(s) / ${cpu.lines} line(s) since the last count (${lastSnapshotTs(branch) ? new Date(lastSnapshotTs(branch)).toLocaleString() : "no count yet"}). ${cpu.fromCp} line(s) used Counterpoint recipes.`),
       Object.keys(cpu.unmatchedIng).length ? el("div", { style: { marginTop: "4px", color: "var(--warn)" } },
         "⚠ Counterpoint ingredients with no matching ops inventory item (not deducted): " + Object.keys(cpu.unmatchedIng).join(", ")) : null,
       cpu.noLines ? el("div", { style: { marginTop: "4px", color: "var(--bad)" } },
@@ -16589,7 +16637,7 @@ routes.counterpoint_stock = function (u) {
         cell(r.overhead ? "overhead" : r.cost ? [egp(pos(r.ops) * r.cost) + " LE", el("div", { class: "muted small" }, `${egp(pos(r.cp) * r.cost)} in CP`)] : "no cost",
           { textAlign: "right", fontVariantNumeric: "tabular-nums", color: r.overhead ? "var(--ink-faint)" : r.cost ? "inherit" : "var(--warn)" }),
       ])));
-      const myAdj = (state.stock_adjustments || []).filter(a => a.branch === branch && a.at > (lastSnapshotTs() || "")).sort((a, b) => b.at.localeCompare(a.at));
+      const myAdj = (state.stock_adjustments || []).filter(a => a.branch === branch && a.at > (lastSnapshotTs(branch) || "")).sort((a, b) => b.at.localeCompare(a.at));
       if (myAdj.length) foot.appendChild(el("details", { style: { marginTop: "10px" } }, [
         el("summary", { class: "muted small", style: { cursor: "pointer" } }, `${myAdj.length} manual correction(s) since the last count`),
         ...myAdj.map(a => el("div", { class: "small", style: { display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap", marginTop: "6px" } }, [
@@ -27461,7 +27509,7 @@ routes.app_guide = function (u) {
         "Pick the <strong>branch</strong> and the date you're counting <strong>as of</strong>.",
         "<strong>End-of-month count:</strong> count after the last sale and submit straight away, before the drawer opens the next morning. On the 1st, until that branch's drawer is opened in Counterpoint, the date is set to the last day of the previous month automatically. Once the drawer is open (or a sale is rung up), it switches back to today.",
         "Every active item shows its <strong>theoretical stock</strong> as a placeholder — calculated automatically as <em>last count + purchases logged since − waste logged since</em> — plus a days-of-cover estimate (a red badge means it's running low).",
-        "Type the <strong>actual quantity you counted</strong> for each item. Leave an item blank if you didn't count it — the app keeps its last known number.",
+        "Type the <strong>actual quantity you counted</strong> for each item. Leave an item blank if you didn't count it — it keeps its expected stock (last count plus purchases, minus waste and sales).",
         "Tap <strong>Submit count</strong>. This becomes the new baseline: from this moment, stock for every item is recalculated as your count + purchases after − waste after, until the next count.",
         "Submitting a count immediately re-checks every item against its reorder threshold and fires new low-stock alerts if anything is short.",
         "Owners and head baristas can also add, edit, or deactivate inventory items directly from this screen.",
@@ -27471,7 +27519,7 @@ routes.app_guide = function (u) {
         "اختر <strong>الفرع</strong> وتاريخ الجرد.",
         "<strong>جرد نهاية الشهر:</strong> اجرد بعد آخر عملية بيع وأرسل فوراً، قبل فتح الدرج في الصباح التالي. يوم ١ من الشهر، وحتى فتح درج الفرع في Counterpoint، يُضبط التاريخ تلقائياً على آخر يوم في الشهر السابق. بعد فتح الدرج (أو تسجيل أي بيع) يعود إلى تاريخ اليوم.",
         "يظهر لكل صنف نشط <strong>المخزون النظري</strong> كقيمة مبدئية — يُحسب تلقائياً كـ <em>آخر جرد + المشتريات منذ ذلك الحين − الهدر منذ ذلك الحين</em> — مع تقدير أيام التغطية المتبقية (شارة حمراء تعني أنه على وشك النفاد).",
-        "أدخل <strong>الكمية الفعلية التي عددتها</strong> لكل صنف. اترك الصنف فارغاً إذا لم تعدّه — يحتفظ التطبيق بآخر رقم معروف له.",
+        "أدخل <strong>الكمية الفعلية التي عددتها</strong> لكل صنف. اترك الصنف فارغاً إذا لم تعدّه — يبقى على رصيده المتوقع (آخر جرد مضافاً إليه المشتريات ومطروحاً منه الهدر والمبيعات).",
         "اضغط <strong>إرسال الجرد</strong>. يصبح هذا هو الأساس الجديد: من الآن، يُحسب مخزون كل صنف كـ جردك + المشتريات بعده − الهدر بعده، حتى الجرد التالي.",
         "إرسال الجرد يعيد فوراً فحص كل صنف مقابل حد إعادة الطلب ويطلق تنبيهات نقص جديدة إن وُجدت.",
         "يمكن للملاك ورؤساء البريستا أيضاً إضافة أو تعديل أو تعطيل أصناف المخزون مباشرةً من هذه الشاشة.",
