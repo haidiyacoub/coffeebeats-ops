@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261226-520 -->
+<!-- CB_BUILD:20261228-140 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261226-520";
+  var BUILD = "20261228-140";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -901,6 +901,13 @@ function zawyaHidden() { return _brToday() >= ZAWYA_HIDDEN_FROM; }
 function isHiddenBranch(b) { return zawyaHidden() && canonBranch(b) === "zawya"; }
 function shownBranches(list) { return (list || []).filter(b => !isHiddenBranch(b)); }
 function notHiddenBranchRow(r) { return !r || !isHiddenBranch(r.branch); }
+// A branch closed today gets no alerts or reminders (past penalties are judged by their own date).
+function branchShut(b, ds) { return !!b && isBranchClosed(canonBranch(b), ds || localISODate(new Date())); }
+function alertBranchOpen(r) { return !r || !branchShut(r.branch); }
+// Shut for the whole 7 days starting `from` (a week with any open day still counts).
+function branchShutWeek(b, from) {
+  return [0, 1, 2, 3, 4, 5, 6].every(i => { const d = new Date(from + "T12:00:00"); d.setDate(d.getDate() + i); return isBranchClosed(b, localISODate(d)); });
+}
 // Strip "(zawya)" style branch tags out of free-text labels once Zawya is hidden.
 function hideZawyaText(t) { return t; } // expenses/ledger text keeps its Zawya wording (Haïdi, 2026-12-03)
 function hasVenueShare(b) { b = String(b || "").toLowerCase(); return b === "zawya" || b === "ox"; }
@@ -1648,6 +1655,7 @@ function migrateState(s) {
   }
   s.leadership_assignments   = s.leadership_assignments   || [];
   s.leadership_notifications = s.leadership_notifications || [];
+  s.task_acks = s.task_acks || [];   // "I confirm" taps on task reminders
 
   s.shift_closes        = s.shift_closes  || [];
   s.cleaning_logs       = s.cleaning_logs || [];
@@ -2143,6 +2151,7 @@ const STATE_CHUNKS = {
   equipment:     ["equipment"],   // fixed-asset register — small/bounded, generic merge-by-id + tombstones. Its paid-from side-effects write into petty_cash / bank_ledger, which sync via the "purchases" chunk.
   media:         ["photo_log", "assets"],
   kpi:           ["kpi_manual", "kpi_logs", "customer_feedback", "alert_log", "kpi_settings", "reorder_actions", "leadership_assignments", "leadership_notifications", "deleted_customer_feedback"],
+  task_acks:     ["task_acks"],     // reminder confirmations — pruned to 45 days on write
   tombstones:    ["deleted_ids"],   // ids deleted on any device — unioned, applied on every merge/pull
   meta:          ["_migration_signature_drinks", "_loan_payments_seeded", "version", "created_at", "branch_opening_times", "sales_meta"],
   inv_engine:        ["inv_engine"],
@@ -2724,7 +2733,7 @@ function _sanitizeForFirestore(v) {
 // re-importing the same id is a legitimate workflow, so we must NOT tombstone them or a
 // re-imported row would be stripped. The deletion-resurrection pain is in HR / financial /
 // log records, which all get fresh unique ids — those are fully covered.
-const _NO_TOMBSTONE_KEYS = new Set(["menu", "items"]);
+const _NO_TOMBSTONE_KEYS = new Set(["menu", "items", "task_acks"]);
 function _tombstoneSet() {
   const s = new Set();
   for (const t of (state.deleted_ids || [])) if (t && t.id != null) s.add(t.id);
@@ -3268,6 +3277,10 @@ async function doSync() {
       if (!_chunkChanged(chunk, keys)) return Promise.resolve();
       // Merge-on-write: union with remote so an empty/stale device can never wipe data.
       return _mergeChunkDoc(chunk, keys).then(doc => {
+        if (chunk === "task_acks") {   // reminders only look back a week; drop old confirmations so the doc stays small
+          const cut = new Date(Date.now() - 45 * 86400000).toISOString();
+          doc.task_acks = state.task_acks = (doc.task_acks || []).filter(a => String(a.at || "") >= cut);
+        }
         const approxBytes = JSON.stringify(doc).length;
         if (approxBytes > 800_000) {
           console.warn(`[sync] chunk "${chunk}" is ${(approxBytes/1024).toFixed(0)} KB — approaching Firestore 1 MB limit`);
@@ -4981,7 +4994,7 @@ function lowStockItems(branch) {
 // Fire browser notifications for any item that is newly low (not already in alert_log
 // for today). Also writes to state.alert_log.
 function scanAndNotifyLowStock() {
-  const branches = tradingBranches();
+  const branches = tradingBranches().filter(b => !branchShut(b));
   const today = new Date().toISOString().slice(0,10);
   state.alert_log = state.alert_log || [];
   let dirty = false;
@@ -5051,7 +5064,7 @@ function scanReorderFollowUps() {
   const oldestRelevant = oldestRelevantDate.toISOString().slice(0,10);
 
   for (const alert of state.alert_log) {
-    if (!alert.date || alert.date < oldestRelevant) continue;
+    if (!alert.date || alert.date < oldestRelevant || branchShut(alert.branch)) continue;
     // Migrate old entries that lack follow_ups
     if (!Array.isArray(alert.follow_ups)) { alert.follow_ups = []; dirty = true; }
 
@@ -5082,7 +5095,7 @@ function scanReorderFollowUps() {
 
 function scanCashDepositReminders() {
   const today = new Date();
-  if (today.getDay() !== 4) return; // Thursday only
+  if (today.getDay() !== 4 || branchShut("maadi")) return; // Thursday only
   const todayStr = localISODate(today);
   const weekOf   = mondayOf(todayStr);
   const alreadyFired = (state.leadership_notifications || []).some(n =>
@@ -5121,7 +5134,7 @@ function monthEndCashStatus() {
 }
 function scanMonthEndCashClose() {
   const st = monthEndCashStatus();
-  if (!st.isLastDay || st.total <= 0) return;
+  if (!st.isLastDay || st.total <= 0 || branchShut("maadi")) return;
   notifyLeadershipRole("budget_inventory",
     "Month-end: deposit all cash and empty petty cash",
     `Today is the last day of ${st.month}. Deposit ALL the cash in the Maadi drawer (log it under ATM Deposit) and bank the petty cash (Petty Cash → Deposit & start fresh), so the drawer and petty cash are both 0 and the new month starts empty.`);
@@ -5231,6 +5244,7 @@ function bankPettyLeftover() {
 // The big "deposit last month's cash" note (Home, Petty cash, Maadi cash). It stays
 // until both are deposited.
 function monthLeftoverNote(u) {
+  if (branchShut("maadi")) return null;
   if (!u || !["owner","accountant","head_barista"].includes(u.role)) return null;
   const lo = monthLeftovers();
   if (lo.total < 1) return null;
@@ -5745,7 +5759,7 @@ function runEngineAlertScan() {
     }
   }
 
-  const branches = tradingBranches();
+  const branches = tradingBranches().filter(b => !branchShut(b));
   const newAlerts = [];
   for (const b of branches) {
     newAlerts.push(...invDetectLowStockAlerts(b, sd, rc));
@@ -6815,6 +6829,8 @@ function render() {
   const isRtl = (u.role === "barista" || u.role === "head_barista") && uiLang === "ar";
   const main = el("main", { style: isRtl ? { direction: "rtl" } : {} });
   root.appendChild(main);
+  if (u.role === "head_barista") main.appendChild(scheduleAlarmBanner(u));
+  if (u.role === "barista" || u.role === "head_barista") main.appendChild(taskReminderBanner(u));
   const viewResult = (routes[route.name] || routes.home)(u, route.params);
   // Some routes (e.g. handbook) are async — handle both Promise and direct DOM node.
   if (viewResult && typeof viewResult.then === "function") {
@@ -7245,6 +7261,230 @@ routes.data_management = function (u) {
 // Mirrors the server-side dailyComplianceCheck + inventoryMonthEndCheck emails so the head
 // barista sees the same misses the moment they sign in. Yesterday's stamp / shift close /
 // waste log are final; today's stamp + roster are due now; today's close + waste log from 20:00.
+// ── Task reminders (barista + head barista) ───────────────────────────────────
+// A bold red list at the top of every screen, raised BEFORE a task is due. It stays (even after the
+// due time, even once the task is done) until the person taps "I confirm". Reminders are computed from
+// the roster and logs; only the confirmations are stored (state.task_acks, synced).
+const TASK_REMINDERS_START = "2026-12-27";
+const TASK_REMINDER_KEEP_DAYS = 7;   // an unconfirmed reminder stays this long past its due date
+function _trAdd(ds, n) { const d = new Date(ds + "T12:00:00"); d.setDate(d.getDate() + n); return localISODate(d); }
+function taskRemindersFor(u, nowDate) {
+  if (!u || (u.role !== "barista" && u.role !== "head_barista")) return [];
+  const nowD = nowDate || new Date();
+  const today = localISODate(nowD);
+  const oldest = _trAdd(today, -TASK_REMINDER_KEEP_DAYS);
+  const out = [];
+  const bOf = r => String(r.branch || "").toLowerCase();
+  const nm = b => branchLabel(b);
+  const mine = tradingBranches().filter(b => !(u.branches || []).length || _schedBranches(u).includes(b));
+  // key + due date (+ branch) identify one occurrence; `from` = first day it shows.
+  const add = (key, due, from, branch, en, ar, go, done) => {
+    if (due < TASK_REMINDERS_START || due < oldest || today < from) return;
+    // Closed branch: nothing for that day; non-shift tasks are also silent while it is closed.
+    if (branch && (branchShut(branch, due) || (!/^(clockin_|waste$|cleaning$|shiftclose$)/.test(key) && branchShut(branch)))) return;
+    out.push({ id: `tr_${u.id}_${key}_${branch || "all"}_${due}`, key, due, branch, en, ar, go, done: !!done });
+  };
+
+  // Clock-ins come from the Counterpoint time clock (loads in the background, then the page refreshes).
+  cpClockReadyFrom(oldest);
+  const clockLoaded = !!_cpClock.from && _cpClock.from <= oldest;
+  const clockedIn = ds => clockLoaded && cpAttendanceDayCached(ds).some(x => x.uid === u.id && x.clock);
+
+  // ── Shift tasks, from the roster (tomorrow's clock-in shows from 6 pm the evening before) ──
+  for (let i = -TASK_REMINDER_KEEP_DAYS; i <= 1; i++) {
+    const ds = _trAdd(today, i);
+    const dayKey = ROSTER_DAYS[new Date(ds + "T12:00:00").getDay()], wk = sundayOf(ds);
+    const dayRows = (state.rosters || []).filter(r => r.week_of === wk && r.day === dayKey);
+    for (const r of dayRows.filter(r => r.user_id === u.id)) {
+      const b = bOf(r), shift = r.shift === "night" ? "night" : "morning";
+      if (!tradingBranches().includes(b) || isBranchClosed(b, ds)) continue;
+      if ((state.leaves || []).some(l => l.user_id === u.id && l.status === "approved" && l.from_date <= ds && (l.to_date || l.from_date) >= ds)) continue;
+      const open = branchShiftOpen(b, shift, ds);
+      add(`clockin_${shift}`, ds, i === 1 && nowD.getHours() >= 18 ? today : ds, b,
+        `Clock in on the Counterpoint time clock by ${open} — ${nm(b)}`,
+        `سجّل حضورك في ساعة Counterpoint قبل ${open} — ${nm(b)}`, null, i <= 0 && clockedIn(ds));
+      if (i > 0) continue;
+      const waste = (state.waste || []).some(w => notTest(w) && bOf(w) === b && _wasteDayOf(w) === ds);
+      add("waste", ds, ds, b, `Waste log before you leave (log "No waste" if none) — ${nm(b)}`,
+        `سجل الهدر قبل ما تمشي (سجّل «لا يوجد هدر» إن لم يكن) — ${nm(b)}`, "waste_new", waste);
+      const clean = (state.cleaning_logs || []).some(c => notTest(c) && bOf(c) === b && (c.date || localISODate(new Date(c.at))) === ds);
+      add("cleaning", ds, ds, b, `Cleaning log with checklist photo — ${nm(b)}`,
+        `سجل النظافة مع صورة قائمة التحقق — ${nm(b)}`, "cleaning_log_new", clean);
+      const hasNight = dayRows.some(x => bOf(x) === b && x.shift === "night");
+      if (shift === (hasNight ? "night" : "morning")) {
+        const closed = (state.shift_closes || []).some(c => notTest(c) && bOf(c) === b && c.date === ds);
+        add("shiftclose", ds, ds, b, `Shift close at the end of your shift — ${nm(b)}`,
+          `إغلاق الشيفت في نهاية شيفتك — ${nm(b)}`, "shift_close_new", closed);
+      }
+    }
+  }
+
+  const lead = getLeadershipAssignment(today.slice(0, 7)) || {};
+
+  // ── Maadi weekly cash deposit: Thursday ──
+  if (u.role === "head_barista" || (lead.cash_status === u.id && mine.includes("maadi"))) {
+    for (const off of [-7, 0]) {
+      const monday = _trAdd(mondayOf(today), off), due = _trAdd(monday, 3);
+      add("deposit", due, _trAdd(due, -2), "maadi", "Deposit the Maadi cash and log it", "أودِع نقدية المعادي وسجّلها",
+        "maadi_deposits", (state.maadi_deposits || []).some(d => d.week_of === monday));
+    }
+  }
+
+  // ── Month-end tasks and the monthly test (this month and the one just ended) ──
+  const [y, m] = today.split("-").map(Number);
+  for (const back of [1, 0]) {
+    const eom = localISODate(new Date(y, m - back, 0, 12));
+    const month = eom.slice(0, 7);
+    if (lead.budget_inventory === u.id) {
+      for (const b of mine) {
+        add("count", eom, _trAdd(eom, -3), b, `End-of-month inventory count — ${nm(b)}`, `جرد نهاية الشهر — ${nm(b)}`,
+          "snapshot_new", (state.snapshots || []).some(sn => bOf(sn) === b && sn.as_of === eom));
+      }
+      if (mine.includes("maadi")) {
+        add("cashclose", eom, _trAdd(eom, -2), "maadi", "Empty the Maadi drawer and petty cash (deposit everything)",
+          "أودِع كل نقدية درج المعادي والعهدة", "maadi_deposits", today === eom && monthEndCashStatus().total <= 0);
+      }
+    }
+    const quiz = (state.training_quizzes || []).find(q => q.staff_id === u.id && q.month === month);
+    if (quiz) add("quiz", eom, _trAdd(eom, -6), null, "Take your monthly training test", "حل اختبارك الشهري",
+      "my_training", quiz.status === "completed");
+    if (u.role === "head_barista") {
+      for (const plan of MAINTENANCE_PLANS) {
+        if (!maintenanceDueInMonth(plan.value, month)) continue;
+        for (const b of tradingBranches()) {
+          add(plan.value, eom, _trAdd(eom, -9), b, `${plan.label} — ${nm(b)}`, `صيانة مستحقة: ${plan.label} — ${nm(b)}`, "overhead_log_new",
+            (state.overheads || []).some(o => o.branch === b && o.category === plan.value && (o.month || (o.date || "").slice(0, 7)) === month));
+        }
+      }
+    }
+  }
+  // Head barista also gets each barista's not-yet-done reminders, as FYI (confirmed separately).
+  if (u.role === "head_barista") {
+    for (const p of (state.users || []).filter(x => x.role === "barista" && x.active !== false)) {
+      const ready = !!_cpClock.from && _cpClock.from <= oldest;
+      for (const r of taskRemindersFor(p, nowD)) if (!r.done && (ready || !r.key.startsWith("clockin_") || r.due > today)) out.push({ ...r, id: `fyi_${u.id}_${r.id}`, fyi: p.name, go: null });
+    }
+  }
+  return out.sort((a, b) => a.due.localeCompare(b.due));
+}
+
+function _trShown() { try { return JSON.parse(localStorage.getItem("cb_task_shown") || "{}"); } catch (_) { return {}; } }
+function taskReminderBanner(u) {
+  const box = el("div", { id: "task-reminders" });
+  let items = [];
+  try {
+    const acked = new Set((state.task_acks || []).map(a => a.id));
+    const shown = _trShown();
+    // A task finished before its reminder ever appeared needs no reminder; once seen, it stays until confirmed.
+    items = taskRemindersFor(u).filter(r => !acked.has(r.id) && (!r.done || shown[r.id]));
+    if (!items.length) return box;
+    for (const r of items) shown[r.id] = shown[r.id] || Date.now();
+    for (const k of Object.keys(shown)) if (Date.now() - shown[k] > 45 * 86400000) delete shown[k];
+    try { localStorage.setItem("cb_task_shown", JSON.stringify(shown)); } catch (_) {}
+  } catch (e) { console.warn(e); return box; }
+  const today = localISODate(new Date());
+  const RED = "#c00000";
+  const card = el("div", { role: "alert", style: { margin: "0 0 14px", padding: "14px", borderRadius: "12px", background: "#fff1f1", border: "3px solid " + RED, color: RED, fontWeight: "800" } });
+  const own = items.filter(r => !r.fyi);
+  // Same task for several baristas → one line with their names.
+  const fyiMap = new Map();
+  for (const r of items.filter(r => r.fyi)) {
+    const k = `${r.due}|${r.en}`;
+    if (!fyiMap.has(k)) fyiMap.set(k, { ...r, names: [] });
+    fyiMap.get(k).names.push(r.fyi);
+  }
+  const fyi = [...fyiMap.values()];
+  const count = own.length + fyi.length;
+  card.appendChild(el("div", { style: { fontSize: "18px", marginBottom: "8px" } },
+    T(`⏰ REMINDER — ${count} task${count > 1 ? "s" : ""}`, `⏰ تذكير — ${count} مهمة`)));
+  const addRow = r => {
+    const when = r.done ? T("✓ Done", "✓ تم")
+      : r.due < today ? T(`OVERDUE — was due ${r.due}`, `متأخر — كان موعده ${r.due}`)
+      : r.due === today ? T("Due TODAY", "موعدها اليوم")
+      : r.due === _trAdd(today, 1) ? T("Due TOMORROW", "موعدها غدًا")
+      : T(`Due ${r.due}`, `موعدها ${r.due}`);
+    const row = el("div", { style: { padding: "8px 0", borderTop: "1px solid #f3a6a6", cursor: r.go ? "pointer" : "default" } }, [
+      el("div", { style: { fontSize: "12px", textTransform: "uppercase" } }, when),
+      el("div", { style: { fontSize: "15px" } }, (r.names ? r.names.join(", ") + ": " : "") + T(r.en, r.ar) + (r.go && !r.done ? " →" : "")),
+    ]);
+    if (r.go) row.addEventListener("click", () => go(r.go));
+    card.appendChild(row);
+  };
+  own.forEach(addRow);
+  if (fyi.length) {
+    card.appendChild(el("div", { style: { marginTop: "12px", padding: "6px 0", fontSize: "14px", borderTop: "3px solid " + RED } },
+      T("FYI — baristas' tasks not done yet", "للعلم — مهام البريستا التي لم تُنجز بعد")));
+    fyi.forEach(addRow);
+  }
+  card.appendChild(el("button", { class: "btn", style: { marginTop: "10px", background: RED, color: "#fff", fontWeight: "800" }, onClick: () => {
+    state.task_acks = state.task_acks || [];
+    const have = new Set(state.task_acks.map(a => a.id));
+    for (const r of items) if (!have.has(r.id)) state.task_acks.push({ id: r.id, user_id: u.id, at: now() });
+    saveState();
+    box.innerHTML = "";
+  } }, T("✅ I confirm I've seen these", "✅ أؤكد أني شفت التذكيرات")));
+  box.appendChild(card);
+  return box;
+}
+// A screen left open picks up new reminders without re-rendering the page (which would wipe a half-filled form).
+setInterval(() => {
+  const old = document.getElementById("task-reminders");
+  const u = state && state._auth ? currentUser() : null;
+  if (old && u) old.replaceWith(taskReminderBanner(u));
+  refreshScheduleAlarm();
+}, 5 * 60000);
+
+// ── Weekly schedule alarm (head barista) ─────────────────────────────────────
+// The schedule week on screen runs Saturday → Friday and must be in by Friday noon, before it starts.
+// The banner shows from Wednesday, has no dismiss button, and goes away only when the schedule is in.
+const SCHEDULE_ALARM_START = "2026-12-26";
+// Branches this person runs that are open some day of the Sat→Fri week from `start` and have no shift in it.
+function scheduleMissingBranches(u, start) {
+  const days = [0, 1, 2, 3, 4, 5, 6].map(i => _trAdd(start, i));
+  const has = b => (state.rosters || []).some(r => String(r.branch || "").toLowerCase() === b &&
+    days.includes(_trAdd(r.week_of, ROSTER_DAYS.indexOf(r.day))));
+  return _schedBranches(u).filter(b => !days.every(d => isBranchClosed(b, d)) && !has(b));
+}
+function scheduleAlarmsFor(u, nowDate) {
+  const nowD = nowDate || new Date(), today = localISODate(nowD);
+  const thisSat = _trAdd(sundayOf(_trAdd(today, 1)), -1);
+  const out = [];
+  for (const start of [thisSat, _trAdd(thisSat, 7)]) {
+    if (start < SCHEDULE_ALARM_START || today < _trAdd(start, -3)) continue;
+    const missing = scheduleMissingBranches(u, start);
+    if (!missing.length) continue;
+    const due = _trAdd(start, -1);
+    out.push({ start, end: _trAdd(start, 6), due, missing, late: nowD >= new Date(due + "T12:00:00") });
+  }
+  return out;
+}
+function scheduleAlarmBanner(u) {
+  const box = el("div", { id: "schedule-alarm" });
+  if (!u || u.role !== "head_barista") return box;
+  try {
+    for (const a of scheduleAlarmsFor(u)) {
+      const br = a.missing.map(branchLabel).join(" + ");
+      const card = el("div", { role: "alert", style: { margin: "0 0 14px", padding: "22px 16px", borderRadius: "14px", background: "#c00000", color: "#fff", textAlign: "center", border: "4px solid #7f0000" } });
+      card.appendChild(el("div", { style: { fontSize: "28px", fontWeight: "900", lineHeight: "1.25" } },
+        a.late ? T("🚨 SCHEDULE OVERDUE", "🚨 الجدول متأخر") : T("🚨 SUBMIT THE WEEKLY SCHEDULE", "🚨 أرسل الجدول الأسبوعي")));
+      card.appendChild(el("div", { style: { fontSize: "18px", fontWeight: "800", marginTop: "8px" } },
+        T(`${br} — week Sat ${a.start} to Fri ${a.end}`, `${br} — الأسبوع من السبت ${a.start} إلى الجمعة ${a.end}`)));
+      card.appendChild(el("div", { style: { fontSize: "16px", fontWeight: "700", marginTop: "6px" } },
+        a.late ? T(`It was due Friday morning, ${a.due}. Do it now.`, `كان موعده صباح الجمعة ${a.due}. أرسله الآن.`)
+               : T(`Latest: Friday morning (before 12:00), ${a.due}.`, `آخر موعد: صباح الجمعة (قبل ١٢ ظهرًا) ${a.due}.`)));
+      card.appendChild(el("button", { class: "btn", style: { marginTop: "12px", background: "#fff", color: "#c00000", fontWeight: "900", fontSize: "16px", width: "auto" }, onClick: () => go("roster") },
+        T("Open weekly schedule →", "فتح الجدول الأسبوعي ←")));
+      box.appendChild(card);
+    }
+  } catch (e) { console.warn(e); }
+  return box;
+}
+function refreshScheduleAlarm() {
+  const old = document.getElementById("schedule-alarm");
+  const u = state && state._auth ? currentUser() : null;
+  if (old && u) old.replaceWith(scheduleAlarmBanner(u));
+}
+
 function headBaristaMissingAlert(u) {
   const mine = tradingBranches().filter(b => !(u.branches || []).length || (u.branches || []).map(x => String(x).toLowerCase()).includes(b));
   const now = new Date();
@@ -7268,8 +7508,6 @@ function headBaristaMissingAlert(u) {
   const items = [];   // { en, ar, go }
   for (const b of mine) {
     const closedToday = isBranchClosed(b, today), closedYest = isBranchClosed(b, yesterday);
-    if (!(state.rosters || []).some(r => bOf(r) === b && r.week_of === sunday))
-      items.push({ en: `Weekly schedule NOT updated — ${nm(b)} (week of ${sunday})`, ar: `الجدول الأسبوعي لم يُحدَّث — ${nm(b)} (أسبوع ${sunday})`, go: "roster" });
     // Evening shift: a night stamp is expected only if someone is rostered on it that day.
     const nightExpected = ds => ds >= NIGHT_STAMP_RULES_START &&
       (state.rosters || []).some(r => bOf(r) === b && r.shift === "night" && r.week_of === sundayOf(ds) && r.day === ROSTER_DAYS[new Date(ds + "T12:00:00").getDay()]);
@@ -7298,7 +7536,7 @@ function headBaristaMissingAlert(u) {
     }
   }
   // Maadi weekly cash deposit: due by Friday (reminder Thursday) — from Thursday on, flag a week with none logged.
-  if (mine.includes("maadi") && now.getDay() >= 4 && now.getDay() <= 5 &&
+  if (mine.includes("maadi") && !branchShut("maadi") && now.getDay() >= 4 && now.getDay() <= 5 &&
       !(state.maadi_deposits || []).some(dep => dep.week_of === mondayOf(today)))
     items.push({ en: `Maadi weekly cash deposit NOT logged (week of ${mondayOf(today)}) — Maadi`, ar: `إيداع المعادي الأسبوعي لم يُسجَّل (أسبوع ${mondayOf(today)}) — المعادي`, go: "maadi_deposits" });
   // End-of-month inventory count: last 3 days of the month, and the 1st (for the month just ended).
@@ -7308,7 +7546,7 @@ function headBaristaMissingAlert(u) {
     const t = dom === 1 ? new Date(now.getFullYear(), now.getMonth(), 0) : new Date(now.getFullYear(), now.getMonth() + 1, 0);
     const eom = localISODate(t);
     for (const b of mine) {
-      if (!(state.snapshots || []).some(sn => bOf(sn) === b && sn.as_of === eom))
+      if (!branchShut(b) && !branchShut(b, eom) && !(state.snapshots || []).some(sn => bOf(sn) === b && sn.as_of === eom))
         items.push({ en: `End-of-month inventory count NOT done — ${nm(b)} (as of ${eom})`, ar: `جرد نهاية الشهر لم يتم — ${nm(b)} (بتاريخ ${eom})`, go: "snapshot_new" });
     }
   }
@@ -7335,7 +7573,6 @@ routes.home = function (u) {
 
   // ── Head barista: highly visible missing-items alert ──
   if (u.role === "head_barista") {
-    try { const a = scheduleGapAlert(u); if (a) wrap.appendChild(a); } catch (e) { console.warn(e); }
     try { wrap.appendChild(headBaristaMissingAlert(u)); } catch (e) { console.warn(e); }
   }
 
@@ -7343,7 +7580,7 @@ routes.home = function (u) {
 
   // ── Notifications tile (all roles) ──
   const _activeAlertCount = (state.inv_engine_alerts || [])
-    .filter(a => !a.dismissed && notHiddenBranchRow(a)).length;
+    .filter(a => !a.dismissed && notHiddenBranchRow(a) && alertBranchOpen(a)).length;
   function _suggTile(u) {
     const isOwner = u.role === "owner" || u.role === "accountant";
     const count = isOwner
@@ -7600,7 +7837,7 @@ routes.home = function (u) {
   // Head barista (and owner) must empty the Maadi drawer and petty cash before the month ends.
   if (u.role === "head_barista" || u.role === "owner") {
     const me = monthEndCashStatus();
-    if (me.isLastDay && me.total > 0) {
+    if (me.isLastDay && me.total > 0 && !branchShut("maadi")) {
       const card = el("div", { class: "card", style: { borderColor: "var(--bad)", background: "#fff5f5", marginTop: "16px" } });
       card.appendChild(el("div", { style: { color: "var(--bad)", fontWeight: "700", marginBottom: "6px" } },
         T("🏦 Month-end: empty the drawer and petty cash today", "🏦 نهاية الشهر: أودِع كل النقدية وصفّر العهدة اليوم")));
@@ -7618,8 +7855,8 @@ routes.home = function (u) {
     }
   }
   const lowBoth = [
-    ...lowStockItems("maadi").map(r => ({...r, _b: "maadi"})),
-    ...tradingBranches().filter(b => b !== "maadi").flatMap(b => lowStockItems(b).map(r => ({...r, _b: b}))),
+    ...(branchShut("maadi") ? [] : lowStockItems("maadi").map(r => ({...r, _b: "maadi"}))),
+    ...tradingBranches().filter(b => b !== "maadi" && !branchShut(b)).flatMap(b => lowStockItems(b).map(r => ({...r, _b: b}))),
   ];
   if (lowBoth.length) {
     const card = el("div", { class: "card", style: { borderColor: "var(--bad)", marginTop: "16px" } });
@@ -7641,7 +7878,7 @@ routes.home = function (u) {
   // "notified_head_barista" action has been logged yet.
   if (u.role === "barista" || u.role === "head_barista") {
     const pending = (state.alert_log || []).filter(a => {
-      if (!notHiddenBranchRow(a)) return false;
+      if (!notHiddenBranchRow(a) || !alertBranchOpen(a)) return false;
       if (isReorderResolved(a.item_id, a.date)) return false;
       if (isReorderActionedByCalling(a.key)) return false;
       const hasAnyAction = (state.reorder_actions || []).some(r => r.alert_key === a.key && (r.called_supplier || r.notified_head_barista));
@@ -13263,9 +13500,12 @@ routes.penalties = function (u) {
   const _nmNow = new Date();
   const nowMonth = fmtYearMonth(_nmNow.getFullYear(), _nmNow.getMonth() + 1);
   let selMonth = nowMonth;
+  // From the 26th, new penalties belong to next month's payout, so that month must be reachable.
+  const lastMonth = payMonth(localISODate(_nmNow));
   const monthNav = el("div", { class: "card", style: { display: "flex", alignItems: "center", justifyContent: "space-between", marginTop: "12px" } });
   const prevBtn = el("button", { class: "btn ghost", style: { fontSize: "18px", padding: "4px 12px" } }, "‹");
-  const nextBtn = el("button", { class: "btn ghost", style: { fontSize: "18px", padding: "4px 12px" }, disabled: true }, "›");
+  const nextBtn = el("button", { class: "btn ghost", style: { fontSize: "18px", padding: "4px 12px" } }, "›");
+  nextBtn.disabled = selMonth >= lastMonth;
   const monthLbl = el("div", { style: { fontWeight: "700", fontSize: "15px" } }, fmtYm(selMonth));
   monthNav.appendChild(prevBtn);
   monthNav.appendChild(monthLbl);
@@ -13277,7 +13517,7 @@ routes.penalties = function (u) {
     const d = new Date(y, m - 1 + delta, 1);
     selMonth = fmtYearMonth(d.getFullYear(), d.getMonth() + 1);
     monthLbl.textContent = fmtYm(selMonth);
-    nextBtn.disabled = selMonth >= nowMonth;
+    nextBtn.disabled = selMonth >= lastMonth;
     drawBody();
   }
   prevBtn.addEventListener("click", () => shiftMonth(-1));
@@ -13554,7 +13794,7 @@ routes.penalties = function (u) {
         if (activeTab === "month" && penMonth !== selMonth) {
           selMonth = penMonth;
           monthLbl.textContent = fmtYm(selMonth);
-          nextBtn.disabled = selMonth >= nowMonth;
+          nextBtn.disabled = selMonth >= lastMonth;
         }
         if (activeTab === "by_barista") selBaristaId = person.id, baristaSel.value = person.id;
         drawBody();
@@ -14922,90 +15162,54 @@ function scheduleDayOffs(uid, month) {
   return out;
 }
 
-// Weeks (the current one and the next) in which a branch a head barista runs has no schedule yet.
-// daysLeft = days until the week starts (0 or less → it already started, so the ½-day penalty applies).
-function scheduleGapsFor(hb) {
-  const todayStr = localISODate(new Date());
-  const thisWeek = sundayOf(todayStr);
-  const nx = new Date(thisWeek + "T12:00:00"); nx.setDate(nx.getDate() + 7);
-  const out = [];
-  for (const weekOf of [thisWeek, localISODate(nx)]) {
-    if (weekOf < SCHEDULE_RULES_START) continue;
-    const wholeWeekClosed = b => ROSTER_DAYS.every((_, di) => { const d = new Date(weekOf + "T12:00:00"); d.setDate(d.getDate() + di); return isBranchClosed(b, localISODate(d)); });
-    const bad = _schedBranches(hb).filter(b => !wholeWeekClosed(b) && !(state.rosters || []).some(r => r.week_of === weekOf && String(r.branch || "").toLowerCase() === b));
-    if (!bad.length) continue;
-    const daysLeft = Math.round((new Date(weekOf + "T12:00:00") - new Date(todayStr + "T12:00:00")) / 86400000);
-    out.push({ weekOf, bad, daysLeft });
-  }
-  return out;
-}
-// Red alert on the head barista's home + profile; amber reminder for next week from 3 days before.
-function scheduleGapAlert(hb) {
-  const gaps = scheduleGapsFor(hb).filter(g => g.daysLeft <= 3);
-  if (!gaps.length) return null;
-  const late = gaps.some(g => g.daysLeft <= 0);
-  const card = el("div", { class: "card", style: { marginBottom: "12px", border: "2px solid " + (late ? "var(--bad, #c23b3b)" : "#c2610c"), background: late ? "rgba(194,59,59,0.10)" : "rgba(245,140,20,0.12)" } });
-  card.appendChild(el("div", { style: { fontWeight: "700", marginBottom: "4px" } }, late ? T("🚨 Weekly schedule overdue","🚨 الجدول الأسبوعي متأخر") : T("⏰ Weekly schedule reminder","⏰ تذكير بالجدول الأسبوعي")));
-  for (const g of gaps) {
-    const br = g.bad.map(b => b.charAt(0).toUpperCase() + b.slice(1)).join(" + ");
-    const en = g.daysLeft <= 0 ? `Week of ${g.weekOf} has no schedule for ${br} — ½ day deducted from ${hb.name}. Submit it now.`
-             : `Week of ${g.weekOf} starts in ${g.daysLeft} day${g.daysLeft === 1 ? "" : "s"} and ${br} has no schedule yet. If it's not submitted by then, ½ day is deducted.`;
-    const ar = g.daysLeft <= 0 ? `أسبوع ${g.weekOf} بدون جدول لـ ${br} — خصم نصف يوم من ${hb.name}. أرسل الجدول الآن.`
-             : `أسبوع ${g.weekOf} يبدأ بعد ${g.daysLeft} يوم وجدول ${br} لم يُرسل بعد. إن لم يُرسل قبل بدايته يُخصم نصف يوم.`;
-    card.appendChild(el("div", { class: "small", style: { margin: "2px 0" } }, T(en, ar)));
-  }
-  card.appendChild(el("button", { class: "btn", style: { marginTop: "8px", width: "auto" }, onClick: () => go("roster") }, T("Open weekly schedule","فتح الجدول الأسبوعي")));
-  return card;
-}
-// Push the reminder to the schedule manager (and owner) 3 days and 1 day before a week starts.
+// Push the same warning to the schedule manager (and owner) while a coming week is still empty (Wed → Friday noon).
 function autoRemindScheduleGaps() {
   const cu = typeof currentUser === "function" ? currentUser() : null;
   if (!state._auth || !cu || !["owner", "head_barista"].includes(cu.role)) return;
   if (!_pulledThisSession) return;
   for (const hb of (state.users || []).filter(x => x.role === "head_barista" && x.active !== false)) {
-    for (const g of scheduleGapsFor(hb)) {
-      if (g.daysLeft !== 3 && g.daysLeft !== 1) continue;
-      const br = g.bad.join(", ");
+    for (const a of scheduleAlarmsFor(hb)) {
+      if (a.late) continue;
       notifyLeadershipRole("weekly_schedule", `Weekly schedule reminder — ${hb.name}`,
-        `The week of ${g.weekOf} starts in ${g.daysLeft} day${g.daysLeft === 1 ? "" : "s"} and no schedule has been submitted for ${br}. Submit it before then to avoid a ½-day deduction.`);
+        `No schedule yet for ${a.missing.join(", ")} for Sat ${a.start} – Fri ${a.end}. Submit it by Friday noon (${a.due}) to avoid a ½-day deduction.`);
     }
   }
 }
-// Head barista owes half a day for every week (Sun–Sat) that has STARTED with no schedule at all
-// for a branch they run (checked from the Sunday the week begins). Owner/head-barista devices run it; deterministic id keeps it to one
-// penalty per head barista per week across devices and lets a deleted one stay deleted.
+// Head barista owes half a day for every schedule week (Sat → Fri) still empty for a branch they run at
+// Friday noon before it starts (Haïdi, 2026-12-27). Weeks up to 26 Dec were judged under the old Sunday
+// rule and are not re-checked. Owner/head-barista devices run this; the id (keyed on the Sunday inside the
+// week, as before) keeps it to one penalty per head barista per week and lets a deleted one stay deleted.
+const SCHEDULE_NOON_FROM = "2027-01-02";   // first Saturday judged by the Friday-noon deadline
 function autoApplyMissingSchedulePenalties() {
   const cu = typeof currentUser === "function" ? currentUser() : null;
   if (!state._auth || !cu || !["owner", "head_barista"].includes(cu.role)) return 0;
   if (!_pulledThisSession) return 0;
-  const todayStr = localISODate(new Date());
+  const nowD = new Date();
+  const thisSat = _trAdd(sundayOf(_trAdd(localISODate(nowD), 1)), -1);
   const heads = (state.users || []).filter(x => x.role === "head_barista" && x.active);
   if (!heads.length) return 0;
   state.penalties = state.penalties || [];
   const tomb = _tombstoneSet();
   let created = 0;
-  for (let i = 0; i <= 6; i++) {
-    const wd = new Date(); wd.setDate(wd.getDate() - 7 * i);
-    const weekOf = sundayOf(localISODate(wd));
-    if (weekOf < SCHEDULE_RULES_START || weekOf > todayStr) continue; // week hasn't started yet — still time to submit
-    const missing = b => !(state.rosters || []).some(r => r.week_of === weekOf && String(r.branch || "").toLowerCase() === b);
-    const wholeWeekClosed = b => ROSTER_DAYS.every((_, di) => { const d = new Date(weekOf + "T12:00:00"); d.setDate(d.getDate() + di); return isBranchClosed(b, localISODate(d)); });
+  for (let i = -1; i <= 5; i++) {
+    const start = _trAdd(thisSat, -7 * i), due = _trAdd(start, -1);
+    if (start < SCHEDULE_NOON_FROM || nowD < new Date(due + "T12:00:00")) continue; // still time to submit
     for (const hb of heads) {
-      const bad = _schedBranches(hb).filter(b => missing(b) && !wholeWeekClosed(b));
+      const bad = scheduleMissingBranches(hb, start);
       if (!bad.length) continue;
-      const pid = `sched_${hb.id}_${weekOf}`;
+      const pid = `sched_${hb.id}_${_trAdd(start, 1)}`;
       if (tomb.has(pid) || state.penalties.some(p => p.id === pid)) continue;
-      const salary = getSalaryForMonth(hb.id, weekOf.slice(0, 7));
+      const salary = getSalaryForMonth(hb.id, due.slice(0, 7));
       state.penalties.push({
         id: pid, at: now(), by: cu.id, by_name: "Auto (weekly schedule)",
         user_id: hb.id, barista: hb.name,
         kind: "half_day", reason: "schedule_not_submitted", reason_code: "schedule_not_submitted",
-        date: weekOf, month: payMonth(weekOf), branch: bad.join("+"),
+        date: due, month: payMonth(due), branch: bad.join("+"),
         amount: penaltyAmount("half_day", salary),
-        note: `Auto: weekly schedule not submitted (${bad.join(", ")}) for the week of ${weekOf} — half day deducted`,
+        note: `Auto: weekly schedule (${bad.join(", ")}) for Sat ${start} not submitted by Friday noon — half day deducted`,
         auto_schedule: true,
       });
-      notifyHaidi(`Weekly schedule not submitted — ${hb.name}`, `No schedule for ${bad.join(", ")} for the week of ${weekOf}. Half day deducted from ${hb.name}.`);
+      notifyHaidi(`Weekly schedule not submitted — ${hb.name}`, `No schedule for ${bad.join(", ")} for the week from ${start} by Friday noon. Half day deducted from ${hb.name}.`);
       created++;
     }
   }
@@ -18606,11 +18810,17 @@ routes.roster = function (u) {
   const canEdit = u.role === "owner" || u.role === "head_barista" ||
     (_rosterAssign && _rosterAssign.weekly_schedule === u.id);
 
-  let weekOf = sundayOf(new Date().toISOString().slice(0,10));
+  // The schedule is shown Saturday → Friday, like the date picker's calendar. Saved rows keep their
+  // Sunday-based week_of, so the Saturday on screen comes from the previous stored week.
+  const shiftDays = (iso, n) => { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return localISODate(d); };
+  const satOf = iso => shiftDays(sundayOf(shiftDays(iso, 1)), -1);
+  let viewStart = satOf(localISODate(new Date()));
+  const wk = day => shiftDays(viewStart, day === "sat" ? -6 : 1);   // stored week_of for a day on screen
+  const inView = r => r.week_of === wk(r.day);
 
-  const weekPicker = el("input", { type: "date", value: weekOf });
-  weekPicker.addEventListener("input", () => { weekOf = sundayOf(weekPicker.value); draw(); loadCalEvents(); });
-  wrap.appendChild(el("label", {}, T("Week starting (snaps to Sunday)","الأسبوع يبدأ من (يُضبط على الأحد)")));
+  const weekPicker = el("input", { type: "date", value: viewStart });
+  weekPicker.addEventListener("change", () => { if (!weekPicker.value) return; viewStart = satOf(weekPicker.value); weekPicker.value = viewStart; draw(); loadCalEvents(); });
+  wrap.appendChild(el("label", {}, T("Week starting (Saturday)","الأسبوع يبدأ من (السبت)")));
   wrap.appendChild(weekPicker);
 
   // ── Coffee Beats Events — live calendar status ──────────────
@@ -18745,7 +18955,7 @@ routes.roster = function (u) {
   }, "Open full calendar ↗");
 
   // ── Week grid (Google-Calendar style): 7 day columns × hour rows ──
-  let gcWeek = sundayOf(localISODate(new Date()));
+  let gcWeek = satOf(localISODate(new Date()));
   function gcDayAdd(iso, n) { const d = new Date(iso + "T12:00:00"); d.setDate(d.getDate() + n); return localISODate(d); }
   const GC_HOUR_PX = 44;
   function gcRenderWeek(events, tab) {
@@ -18778,7 +18988,7 @@ routes.roster = function (u) {
     const root = el("div", {});
     // nav
     const nav = el("div", { style: { display: "flex", alignItems: "center", gap: "8px", padding: "10px 12px", flexWrap: "wrap" } });
-    const go = (n) => { gcWeek = n === 0 ? sundayOf(localISODate(new Date())) : gcDayAdd(gcWeek, n); switchGcTab(activeGcTab); };
+    const go = (n) => { gcWeek = n === 0 ? satOf(localISODate(new Date())) : gcDayAdd(gcWeek, n); switchGcTab(activeGcTab); };
     nav.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 12px", fontSize: "13px" }, onClick: () => go(0) }, T("Today", "اليوم")));
     nav.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 10px", fontSize: "15px" }, onClick: () => go(-7) }, "‹"));
     nav.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 10px", fontSize: "15px" }, onClick: () => go(7) }, "›"));
@@ -19061,13 +19271,13 @@ routes.roster = function (u) {
   // slot: OX runs 2 baristas on the same morning shift — slot 1 (default) and slot 2.
   function rosterEntry(branch, shift, day, slot) {
     slot = slot || 1;
-    return state.rosters.find(r => r.week_of === weekOf && r.branch === branch && r.shift === shift && r.day === day && (r.slot || 1) === slot);
+    return state.rosters.find(r => r.week_of === wk(day) && r.branch === branch && r.shift === shift && r.day === day && (r.slot || 1) === slot);
   }
   // Same person can't work the same day+shift at two branches. Returns the other branch or null.
   function rosterConflict(userId, branch, shift, day, slot) {
     if (!userId) return null;
     slot = slot || 1;
-    const c = state.rosters.find(r => r.week_of === weekOf && r.user_id === userId && r.shift === shift && r.day === day && (r.branch !== branch || (r.slot || 1) !== slot));
+    const c = state.rosters.find(r => r.week_of === wk(day) && r.user_id === userId && r.shift === shift && r.day === day && (r.branch !== branch || (r.slot || 1) !== slot));
     return c ? c.branch : null;
   }
   function setRosterEntry(branch, shift, day, user, slot) {
@@ -19080,10 +19290,10 @@ routes.roster = function (u) {
       existing.user_id = user.id; existing.user_name = user.name;
       existing.by = s.by; existing.by_name = s.by_name; existing.at = s.at;
     } else {
-      if (state.rosters.some(r => r.week_of === weekOf && r.branch === branch && r.shift === shift && r.day === day && r.user_id === user.id))
+      if (state.rosters.some(r => r.week_of === wk(day) && r.branch === branch && r.shift === shift && r.day === day && r.user_id === user.id))
         return toast(T(`${user.name} is already on this shift — not added twice`, `${user.name} موجود بالفعل في هذه الوردية`), "error");
       state.rosters.push({
-        id: uuid(), week_of: weekOf, branch, shift, day,
+        id: uuid(), week_of: wk(day), branch, shift, day,
         ...(slot > 1 ? { slot } : {}),
         user_id: user.id, user_name: user.name,
         by: s.by, by_name: s.by_name, at: s.at,
@@ -19096,7 +19306,7 @@ routes.roster = function (u) {
   function syncEventsBonus(dateStr, shift, branchLabel) {
     state.overtime_logs = (state.overtime_logs || []).filter(x => !(x.kind === "events_bonus" && x.date === dateStr && x.shift === shift));
     const dayKey = ROSTER_DAYS[new Date(dateStr + "T12:00:00").getDay()];
-    const entries = state.rosters.filter(r => r.week_of === weekOf && r.branch === "events" && r.shift === shift && r.day === dayKey);
+    const entries = state.rosters.filter(r => r.week_of === wk(dayKey) && r.branch === "events" && r.shift === shift && r.day === dayKey);
     let total = 0;
     for (const e of entries) {
       const isExt = String(e.user_id).startsWith("ext_");
@@ -19130,10 +19340,10 @@ routes.roster = function (u) {
     }
     calStatus = "loading";
     calStatusEl.textContent = "⏳ Loading…";
-    const weekEnd = new Date(weekOf + "T12:00:00");
+    const weekEnd = new Date(viewStart + "T12:00:00");
     weekEnd.setDate(weekEnd.getDate() + 7);
     // Use Cairo midnight (UTC+2) so events on Sunday aren't cut off
-    const tMin = weekOf + "T00:00:00+02:00";
+    const tMin = viewStart + "T00:00:00+02:00";
     const tMax = localISODate(weekEnd) + "T00:00:00+02:00";
     const url = `https://www.googleapis.com/calendar/v3/calendars/${encodeURIComponent(CB_CAL_ID)}/events`
       + `?key=${apiKey}&singleEvents=true&orderBy=startTime&timeMin=${encodeURIComponent(tMin)}&timeMax=${encodeURIComponent(tMax)}`;
@@ -19154,7 +19364,7 @@ routes.roster = function (u) {
       calStatus = "ok";
       calStatusEl.textContent = calEvents.length
         ? `✅ ${calEvents.length} event(s): ${calEvents.map(e => `${e.date} — ${e.summary}`).join(" · ")}`
-        : `✅ No events (week ${weekOf} → ${localISODate(weekEnd)})`;
+        : `✅ No events (week ${viewStart} → ${localISODate(weekEnd)})`;
     } catch (e) {
       calEvents = [];
       calStatus = "error";
@@ -19192,11 +19402,11 @@ routes.roster = function (u) {
     }
 
     // Week start as local noon — avoids UTC-offset shifts when we reformat
-    const weekStart = new Date(weekOf + "T12:00:00");
+    const weekStart = new Date(viewStart + "T12:00:00");
 
     // Group by DAY → then branch+shift (Mon → Maadi Morning / Night, OX Morning)
     for (let di = 0; di < ROSTER_DAYS.length; di++) {
-      const day = ROSTER_DAYS[di];
+      const day = ROSTER_DAYS[(di + 6) % 7];   // sat, sun … fri
       // Compute the actual calendar date for this roster day using local time
       const dayDate = new Date(weekStart);
       dayDate.setDate(dayDate.getDate() + di);
@@ -19318,7 +19528,7 @@ routes.roster = function (u) {
                 if (!confirm(T(`Mark ${branchLabel} as CLOSED on ${dayDateStr}? Its shift assignments that day are cleared and no stamp, shift close, waste log, penalty or KPI deduction will be expected.`, `تأكيد: ${branchLabel} مغلق يوم ${dayDateStr}؟ سيتم مسح تعيينات الشيفتات ولن يُطلب أي بصمة أو إغلاق شيفت أو سجل هدر ولن تُطبَّق خصومات.`))) { cb.checked = false; return; }
                 const sc = stamp();
                 state.branch_closures.push({ id: uuid(), date: dayDateStr, branch, by: sc.by, by_name: sc.by_name, at: sc.at });
-                const gone = state.rosters.filter(r => r.week_of === weekOf && r.branch === branch && r.day === day);
+                const gone = state.rosters.filter(r => r.week_of === wk(day) && r.branch === branch && r.day === day);
                 state.rosters = state.rosters.filter(r => !gone.includes(r));
                 const goneIds = new Set(gone.map(r => r.user_id));
                 state.overtime_logs = (state.overtime_logs || []).filter(x => !(x.kind === "double_shift" && x.date === dayDateStr && goneIds.has(x.user_id)));
@@ -19382,7 +19592,7 @@ routes.roster = function (u) {
         for (const sh of shiftsForBranch) {
           if (branch === "events") {
             // Events: any number of baristas — one row per assigned person plus an empty row to add the next
-            const have = state.rosters.filter(r => r.week_of === weekOf && r.branch === "events" && r.shift === sh && r.day === day).map(r => r.slot || 1).sort((x, y) => x - y);
+            const have = state.rosters.filter(r => r.week_of === wk(day) && r.branch === "events" && r.shift === sh && r.day === day).map(r => r.slot || 1).sort((x, y) => x - y);
             for (const sl of have) _slotsForBranch.push({ shift: sh, slot: sl });
             _slotsForBranch.push({ shift: sh, slot: (have.length ? have[have.length - 1] : 0) + 1 });
             continue;
@@ -19494,11 +19704,11 @@ routes.roster = function (u) {
                 payBox.appendChild(el("label", { class: "muted small", style: { display: "inline-flex", alignItems: "center", gap: "5px" } }, [T("💰 Pay for this day (L.E.)", "💰 الأجر لهذا اليوم (جنيه)"), payInp]));
               }
               if (!entry) payBox.appendChild(el("button", { class: "btn ghost", style: { padding: "3px 10px", fontSize: "12px", textTransform: "none", letterSpacing: "0" }, onClick: () => {
-                const taken = new Set(state.rosters.filter(r => r.week_of === weekOf && r.branch === "events" && r.shift === shift && r.day === day).map(r => r.user_id));
+                const taken = new Set(state.rosters.filter(r => r.week_of === wk(day) && r.branch === "events" && r.shift === shift && r.day === day).map(r => r.user_id));
                 let n = 0;
                 for (const st of dayStaff) {
                   if (taken.has(st.id) || rosterConflict(st.id, branch, shift, day, 99)) continue;
-                  const free = Math.max(0, ...state.rosters.filter(r => r.week_of === weekOf && r.branch === "events" && r.shift === shift && r.day === day).map(r => r.slot || 1)) + 1;
+                  const free = Math.max(0, ...state.rosters.filter(r => r.week_of === wk(day) && r.branch === "events" && r.shift === shift && r.day === day).map(r => r.slot || 1)) + 1;
                   setRosterEntry(branch, shift, day, st, free); n++;
                 }
                 syncEventsBonus(dayDateStr, shift, calEvLabel);
@@ -19541,9 +19751,10 @@ routes.roster = function (u) {
 
     // Weekly summary — so baristas can scan who's on when
     const summary = el("div", { class: "card", style: { marginTop: "10px" } });
-    summary.appendChild(el("h2", {}, T(`Summary — week of ${weekOf}`, `ملخص — أسبوع ${weekOf}`)));
+    summary.appendChild(el("h2", {}, T(`Summary — week of ${viewStart}`, `ملخص — أسبوع ${viewStart}`)));
     const myId = u.id;
-    const mine = state.rosters.filter(r => r.week_of === weekOf && r.user_id === myId);
+    const mine = state.rosters.filter(r => inView(r) && r.user_id === myId)
+      .sort((a, b) => ((ROSTER_DAYS.indexOf(a.day) + 1) % 7) - ((ROSTER_DAYS.indexOf(b.day) + 1) % 7));
     if (mine.length) {
       summary.appendChild(el("div", { class: "muted small" }, T(`Your shifts (${u.name}):`, `شيفتاتك (${u.name}):`)));
       for (const m of mine) {
@@ -19556,7 +19767,7 @@ routes.roster = function (u) {
       summary.appendChild(el("div", { class: "muted small" }, T("You have no shifts assigned this week.","لا توجد شيفتات مُعيّنة لك هذا الأسبوع.")));
     }
     // Last-edit note — shows head barista exactly when the schedule was last changed
-    const weekEntries = state.rosters.filter(r => r.week_of === weekOf);
+    const weekEntries = state.rosters.filter(inView);
     if (weekEntries.length) {
       const lastEdit = weekEntries.slice().sort((a,b) => (b.at||"").localeCompare(a.at||""))[0];
       summary.appendChild(el("div", { class: "muted small", style: { marginTop: "10px", borderTop: "1px solid var(--border)", paddingTop: "8px" } },
@@ -19567,22 +19778,21 @@ routes.roster = function (u) {
     if (canEdit) {
       body.appendChild(el("div", { class: "btn-row", style: { marginTop: "10px" } }, [
         el("button", { class: "btn ghost", onClick: () => {
-          if (!confirm(T(`Clear ALL schedule entries for the week of ${weekOf}?`, `مسح كل إدخالات الجدول لأسبوع ${weekOf}؟`))) return;
-          state.rosters = state.rosters.filter(r => r.week_of !== weekOf);
+          if (!confirm(T(`Clear ALL schedule entries for the week of ${viewStart}?`, `مسح كل إدخالات الجدول لأسبوع ${viewStart}؟`))) return;
+          state.rosters = state.rosters.filter(r => !inView(r));
           saveState(); toast(T("Week cleared","تم مسح الأسبوع")); draw();
         } }, T("🗑 Clear this week","🗑 مسح هذا الأسبوع")),
         el("button", { class: "btn ghost", onClick: () => {
           // Copy last week's roster to this week
-          const prev = new Date(weekOf + "T12:00:00"); prev.setDate(prev.getDate() - 7);
-          const prevKey = localISODate(prev);
-          const src = state.rosters.filter(r => r.week_of === prevKey);
+          const prevKey = shiftDays(viewStart, -7);
+          const src = state.rosters.filter(r => r.week_of === shiftDays(wk(r.day), -7));
           if (!src.length) return toast(T("No schedule found for last week","لا يوجد جدول للأسبوع الماضي"), "error");
           for (const r of src) {
             const exists = rosterEntry(r.branch, r.shift, r.day, r.slot);
             if (!exists && !rosterConflict(r.user_id, r.branch, r.shift, r.day, r.slot)) {
               const s = stamp();
               state.rosters.push({
-                id: uuid(), week_of: weekOf, branch: r.branch, shift: r.shift, day: r.day,
+                id: uuid(), week_of: wk(r.day), branch: r.branch, shift: r.shift, day: r.day,
                 ...(r.slot > 1 ? { slot: r.slot } : {}),
                 user_id: r.user_id, user_name: r.user_name,
                 by: s.by, by_name: s.by_name, at: s.at,
@@ -19595,6 +19805,8 @@ routes.roster = function (u) {
     }
   }
   draw();
+  body.addEventListener("change", () => setTimeout(refreshScheduleAlarm, 0));
+  body.addEventListener("click", () => setTimeout(refreshScheduleAlarm, 0));
   loadCalEvents(); // pull the Events calendar on open (was only loaded when the week changed)
   wrap.appendChild(btnBack());
   return wrap;
@@ -25552,6 +25764,27 @@ routes.handbook = function (u) {
 
   const OM_SECTIONS = [
     {
+      number: "0", title: "New here? Your tasks and reminders", ar_title: "جديد هنا؟ مهامك والتذكيرات",
+      content: [
+        {"type": "para", "text": "Read this first. It tells you what you must do, by when, and how the app reminds you."},
+        {"type": "subheader", "text": "How the reminders work"},
+        {"type": "bullets", "items": ["A <strong>red box at the top of every screen</strong> tells you what is due. Tap a line to open that screen.", "<strong>✅ I confirm I've seen these</strong> only tells the app you read it. It does <strong>not</strong> do the task and does not cancel a penalty.", "The box stays until you confirm, even after the due date (up to 7 days). <strong>✓ Done</strong> means the task is finished; confirm to clear the line.", "Schedule weeks run <strong>Saturday to Friday</strong>.", "If your branch is marked <strong>closed</strong> on the Weekly Schedule, you get no reminders and no penalties for it."]},
+        {"type": "subheader", "text": "Barista: every shift"},
+        {"type": "bullets", "items": ["<strong>1. Clock in</strong> on the Counterpoint till before your shift starts. The app checks this by itself. Up to 10 minutes late is fine; after that there is a deduction, and not clocking in at all costs 3 days.", "<strong>2. Waste log</strong> before you leave. Nothing wasted? Tap <strong>No waste</strong>.", "<strong>3. Cleaning log</strong> with a photo of the checklist.", "<strong>4. Shift close</strong> if you work the last shift of the day.", "Missing waste or cleaning log = <strong>¼ day</strong>. Waste is charged to the last shift, cleaning to the morning opener.", "<strong>Once a month:</strong> take your training test when it appears."]},
+        {"type": "subheader", "text": "Head barista: extra tasks"},
+        {"type": "bullets", "items": ["<strong>Everything a barista does</strong> on your own shifts, plus the tasks below.", "<strong>Weekly schedule: by Friday noon</strong> for the week starting the next day. A <strong>large red banner</strong> appears from Wednesday and only goes away when the schedule is in. Still empty at Friday noon = <strong>½ day</strong>.", "<strong>Maadi cash deposit:</strong> every week, by Thursday. Reminder from Tuesday.", "<strong>Month end:</strong> count the stock at each open branch (missing count = ½ day), and on the last day deposit all the Maadi drawer cash and bank the petty cash.", "<strong>Maintenance and pest control:</strong> log it in the month it is due (Overheads &amp; Maintenance).", "<strong>FYI — your baristas:</strong> your red box also lists barista tasks that are <strong>not done yet</strong>. Follow up with the person named. A line disappears when they do the task."]},
+      ],
+      ar_content: [
+        {"type": "para", "text": "اقرأ هذا أولاً. يوضح المطلوب منك ومتى وكيف يذكّرك التطبيق."},
+        {"type": "subheader", "text": "كيف تعمل التذكيرات"},
+        {"type": "bullets", "items": ["<strong>مربع أحمر أعلى كل شاشة</strong> يقول لك ما هو المطلوب. اضغط على أي سطر لفتح شاشته.", "<strong>✅ أؤكد أني شفت التذكيرات</strong> معناه فقط أنك قرأت. <strong>لا</strong> يُنجز المهمة ولا يلغي الخصم.", "يظل المربع حتى تؤكد، حتى بعد الموعد (لمدة تصل إلى ٧ أيام). <strong>✓ تم</strong> معناها أن المهمة خلصت؛ أكّد لمسح السطر.", "أسبوع الجدول من <strong>السبت إلى الجمعة</strong>.", "لو فرعك محدد <strong>مغلق</strong> في الجدول الأسبوعي، لا تصلك تذكيرات ولا خصومات عنه."]},
+        {"type": "subheader", "text": "البريستا: كل شيفت"},
+        {"type": "bullets", "items": ["<strong>١. سجّل حضورك</strong> على كاشير Counterpoint قبل بداية الشيفت. التطبيق يتحقق بنفسه. التأخير حتى ١٠ دقائق مسموح؛ بعدها يوجد خصم، وعدم تسجيل الحضور نهائيًا = خصم ٣ أيام.", "<strong>٢. سجل الهدر</strong> قبل أن تمشي. لا يوجد هدر؟ اضغط <strong>لا هدر</strong>.", "<strong>٣. سجل النظافة</strong> بصورة لقائمة التحقق.", "<strong>٤. إغلاق الشيفت</strong> لو أنت في آخر شيفت في اليوم.", "سجل هدر أو نظافة ناقص = <strong>ربع يوم</strong>. الهدر على آخر شيفت، والنظافة على من فتح الصباح.", "<strong>مرة كل شهر:</strong> حل اختبار التدريب عند ظهوره."]},
+        {"type": "subheader", "text": "رئيس البريستا: مهام إضافية"},
+        {"type": "bullets", "items": ["<strong>كل ما يفعله البريستا</strong> في شيفتاتك، بالإضافة إلى المهام التالية.", "<strong>الجدول الأسبوعي: قبل الجمعة ١٢ ظهرًا</strong> للأسبوع الذي يبدأ اليوم التالي. يظهر <strong>تنبيه أحمر كبير</strong> من الأربعاء ولا يختفي إلا بإدخال الجدول. لو ظل فارغًا ظهر الجمعة = <strong>نصف يوم</strong>.", "<strong>إيداع نقدية المعادي:</strong> كل أسبوع قبل الخميس. التذكير من الثلاثاء.", "<strong>نهاية الشهر:</strong> جرد كل فرع مفتوح (جرد ناقص = نصف يوم)، وفي آخر يوم أودِع كل نقدية درج المعادي والعهدة.", "<strong>الصيانة ومكافحة الحشرات:</strong> سجّلها في شهر استحقاقها (المصروفات والصيانة).", "<strong>للعلم — البريستا:</strong> مربعك الأحمر يعرض أيضًا مهام البريستا التي <strong>لم تُنجز بعد</strong>. تابع مع الشخص المذكور. يختفي السطر عندما ينفّذ المهمة."]},
+      ]
+    },
+    {
       number: "1", title: "Service Standards", ar_title: "معايير الخدمة",
       content: [
         { type: "para", text: "Service at Coffee Beats should reflect warmth and professionalism. Every interaction is part of the Coffee Beats creative experience." },
@@ -25911,7 +26144,7 @@ routes.handbook = function (u) {
         { type: "para", text: "Every deduction is a share of one day's pay: monthly salary ÷ 30. Most are applied automatically by the app; the rest are logged by the owner or head barista on the Penalties screen. Every penalty appears in your My HR view with its date and reason." },
         { type: "subheader", text: "⭐ Head Barista — the penalties that also apply to YOU" },
         { type: "para", text: "<strong>The head barista automatically acts as Schedule Manager, Inventory Manager and Cash Manager, so on top of every rule below that applies to all baristas, these deductions are yours:</strong>" },
-        { type: "bullets", items: ["<strong>Weekly schedule not submitted</strong> for a branch you run, for a week that has started with no schedule (Sun–Sat): <strong>½ day</strong> per week. Reminders appear on the head barista's home and profile 3 days and 1 day before the week starts.", "<strong>Inventory not updated</strong> — no inventory snapshot for the last day of the month: <strong>½ day</strong> (checked at the End-of-Month Check).", "<strong>Maadi cash deposit</strong>: you get a reminder every Thursday — no salary penalty if it is missed.", "Missing stamps, missing waste logs and missing cleaning logs on your own shifts: same deductions as every barista.", "Your leadership results also count inside your own Leadership KPI (Section 12)."] },
+        { type: "bullets", items: ["<strong>Weekly schedule not submitted</strong> for a branch you run: schedule weeks run Saturday to Friday and are due by <strong>Friday noon</strong> before they start. A week still empty then: <strong>½ day</strong>. A red banner on every screen warns you from Wednesday.", "<strong>Inventory not updated</strong> — no inventory snapshot for the last day of the month: <strong>½ day</strong> (checked at the End-of-Month Check).", "<strong>Maadi cash deposit</strong>: you get a reminder every Thursday — no salary penalty if it is missed.", "Missing stamps, missing waste logs and missing cleaning logs on your own shifts: same deductions as every barista.", "Your leadership results also count inside your own Leadership KPI (Section 12)."] },
         { type: "subheader", text: "The deduction sizes" },
         { type: "bullets", items: ["¼ day = a quarter of one day's pay.", "½ day = half a day's pay.", "1 day = one full day's pay.", "2 days / 3 days = two or three days' pay (3 days is a \"no show\")."] },
         { type: "subheader", text: "1. Lateness (automatic, from your stamp)" },
@@ -25925,7 +26158,9 @@ routes.handbook = function (u) {
         { type: "subheader", text: "5. Conduct (logged by the owner / head barista)" },
         { type: "bullets", items: ["Not following the rules, or not updating the app/site as required: ½ day.", "Hygiene or uniform violation: ½ day.", "A no show logged by hand rather than by the automatic check: 3 days.", "From your 2nd conduct penalty in a month, every further conduct penalty that month is doubled."] },
         { type: "subheader", text: "6. Schedule and leadership duties" },
-        { type: "bullets", items: ["Head barista: weekly schedule not submitted for a branch they run, for a completed week: ½ day.", "Budget & Inventory Manager: inventory not updated at month end: ½ day.", "Rostering rule: a barista cannot be put on the same day and shift at two branches."] },
+        { type: "bullets", items: ["Head barista: weekly schedule (Saturday to Friday) not submitted by Friday noon for a branch they run: ½ day.", "Budget & Inventory Manager: inventory not updated at month end: ½ day.", "Rostering rule: a barista cannot be put on the same day and shift at two branches."] },
+        { type: "subheader", text: "Task reminders (barista and head barista)" },
+        { type: "para", text: "See section 0, <strong>New here?</strong>, for how the red reminders work. Confirming a reminder does not complete the task." },
         { type: "subheader", text: "7. KPI effects (separate from pay)" },
         { type: "para", text: "Besides the salary deduction, the Punctuality KPI moves with every working day, scored from your first Counterpoint clock-in of the day (15–30 min early +5, 30+ min early +10, 11–120 min late −20, later −50, no clock-in −100, covering a colleague's shift +50; a day you were still clocked in from the day before is not scored), and a day with no waste entry costs Waste Control points. See Sections 9 and 12." },
         { type: "subheader", text: "If you think a penalty is wrong" },
@@ -25933,9 +26168,11 @@ routes.handbook = function (u) {
       ],
       ar_content: [
         { type: "para", text: "كل خصم هو جزء من أجر يوم واحد: الراتب الشهري ÷ 30. معظمها يُطبَّق تلقائياً من التطبيق، والباقي يسجّله المالك أو رئيس البريستا من شاشة الخصومات. يظهر كل خصم في صفحة الموارد البشرية الخاصة بك مع تاريخه وسببه." },
+        { type: "subheader", text: "تذكيرات المهام (البريستا ورئيس البريستا)" },
+        { type: "para", text: "راجع القسم 0 <strong>جديد هنا؟</strong> لمعرفة كيف تعمل التذكيرات الحمراء. تأكيد التذكير لا يُنهي المهمة." },
         { type: "subheader", text: "⭐ رئيس البريستا — الخصومات التي تنطبق عليك أنت أيضاً" },
         { type: "para", text: "<strong>يعمل رئيس البريستا تلقائياً كمدير الجدول ومدير المخزون ومدير النقدية، لذلك إضافة إلى كل القواعد أدناه التي تنطبق على جميع الباريستا، هذه الخصومات عليك:</strong>" },
-        { type: "bullets", items: ["<strong>عدم تقديم الجدول الأسبوعي</strong> لفرع تديره عن أسبوع منتهٍ (الأحد–السبت): <strong>نصف يوم</strong> عن كل أسبوع.", "<strong>عدم تحديث المخزون</strong> — لا يوجد جرد مخزون لآخر يوم من الشهر: <strong>نصف يوم</strong> (يُفحص في الفحص الشهري).", "<strong>عدم تسجيل إيداع المعادي</strong> للأسبوع قبل نهاية يوم الجمعة (يصلك تذكير كل خميس): <strong>ربع يوم</strong> عن كل أسبوع فائت.", "البصمات المفقودة وسجلات الهدر والنظافة المفقودة في شيفتاتك: نفس خصومات كل البريستا.", "نتائجك القيادية تُحتسب أيضاً داخل مؤشر القيادة الخاص بك (القسم 12)."] },
+        { type: "bullets", items: ["<strong>عدم تقديم الجدول الأسبوعي</strong> لفرع تديره: الأسبوع من السبت إلى الجمعة ويجب إرساله قبل <strong>الجمعة ١٢ ظهرًا</strong> قبل بدايته. إن ظل فارغًا: <strong>نصف يوم</strong>. يظهر تنبيه أحمر على كل شاشة من الأربعاء.", "<strong>عدم تحديث المخزون</strong> — لا يوجد جرد مخزون لآخر يوم من الشهر: <strong>نصف يوم</strong> (يُفحص في الفحص الشهري).", "<strong>عدم تسجيل إيداع المعادي</strong> للأسبوع قبل نهاية يوم الجمعة (يصلك تذكير كل خميس): <strong>ربع يوم</strong> عن كل أسبوع فائت.", "البصمات المفقودة وسجلات الهدر والنظافة المفقودة في شيفتاتك: نفس خصومات كل البريستا.", "نتائجك القيادية تُحتسب أيضاً داخل مؤشر القيادة الخاص بك (القسم 12)."] },
         { type: "subheader", text: "أحجام الخصم" },
         { type: "bullets", items: ["ربع يوم = ربع أجر يوم واحد.", "نصف يوم = نصف أجر يوم.", "يوم = أجر يوم كامل.", "يومان / 3 أيام = أجر يومين أو ثلاثة (3 أيام = غياب no show)."] },
         { type: "subheader", text: "1. التأخير (تلقائي من بصمتك)" },
@@ -25949,7 +26186,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "5. السلوك (يسجّله المالك / رئيس البريستا)" },
         { type: "bullets", items: ["عدم الالتزام بالقواعد أو عدم تحديث التطبيق/الموقع كما هو مطلوب: نصف يوم.", "مخالفة النظافة الشخصية أو الزي الموحد: نصف يوم.", "غياب مُسجَّل يدوياً وليس عبر الفحص التلقائي: 3 أيام.", "من خصم السلوك الثاني في الشهر، يُضاعَف كل خصم سلوك لاحق في ذلك الشهر."] },
         { type: "subheader", text: "6. مهام الجدول والقيادة" },
-        { type: "bullets", items: ["رئيس البريستا: عدم تقديم الجدول الأسبوعي لفرع يديره عن أسبوع منتهٍ: نصف يوم.", "مدير الميزانية والمخزون: عدم تحديث المخزون في نهاية الشهر: نصف يوم.", "دور حالة النقد: عدم تسجيل إيداع المعادي الأسبوعي: ربع يوم.", "قاعدة الجدول: لا يمكن وضع باريستا في نفس اليوم والشيفت في فرعين."] },
+        { type: "bullets", items: ["رئيس البريستا: عدم تقديم الجدول الأسبوعي (السبت–الجمعة) لفرع يديره قبل الجمعة ١٢ ظهرًا: نصف يوم.", "مدير الميزانية والمخزون: عدم تحديث المخزون في نهاية الشهر: نصف يوم.", "دور حالة النقد: عدم تسجيل إيداع المعادي الأسبوعي: ربع يوم.", "قاعدة الجدول: لا يمكن وضع باريستا في نفس اليوم والشيفت في فرعين."] },
         { type: "subheader", text: "7. تأثيرات مؤشرات الأداء (منفصلة عن الراتب)" },
         { type: "para", text: "إلى جانب خصم الراتب، يتحرك مؤشر الانضباط مع كل يوم عمل، ويُحسب من أول تسجيل حضور لك على Counterpoint في اليوم (مبكر 15–30 دقيقة +5، أكثر من 30 دقيقة +10، متأخر 11–120 دقيقة −20، أكثر −50، بدون تسجيل حضور −100، تغطية شيفت زميل +50؛ اليوم الذي بقيت فيه مسجّلاً من اليوم السابق لا يُحتسب)، ويكلّف اليوم بدون إدخال هدر نقاطاً من مؤشر ضبط الهدر. راجع القسمين 9 و12." },
         { type: "subheader", text: "إذا كنت ترى أن الخصم خاطئ" },
@@ -27106,6 +27343,58 @@ routes.app_guide = function (u) {
       ],
     },
     {
+      icon: "⏰",
+      en_title: "Start Here: Your Tasks & Red Reminders",
+      ar_title: "ابدأ من هنا: مهامك والتذكيرات الحمراء",
+      en_steps: [
+        "A <strong>red box at the top of every screen</strong> tells you what is due. Tap a line to open that screen.",
+        "<strong>✅ I confirm I've seen these</strong> only tells the app you read it. It does <strong>not</strong> do the task and does not cancel a penalty.",
+        "The box stays until you confirm, even after the due date (up to 7 days). <strong>✓ Done</strong> means the task is finished; confirm to clear the line.",
+        "Schedule weeks run <strong>Saturday to Friday</strong>.",
+        "If your branch is marked <strong>closed</strong> on the Weekly Schedule, you get no reminders and no penalties for it.",
+        "<strong>1. Clock in</strong> on the Counterpoint till before your shift starts. The app checks this by itself. Up to 10 minutes late is fine; after that there is a deduction, and not clocking in at all costs 3 days.",
+        "<strong>2. Waste log</strong> before you leave. Nothing wasted? Tap <strong>No waste</strong>.",
+        "<strong>3. Cleaning log</strong> with a photo of the checklist.",
+        "<strong>4. Shift close</strong> if you work the last shift of the day.",
+        "Missing waste or cleaning log = <strong>¼ day</strong>. Waste is charged to the last shift, cleaning to the morning opener.",
+        "<strong>Once a month:</strong> take your training test when it appears.",
+      ],
+      ar_steps: [
+        "<strong>مربع أحمر أعلى كل شاشة</strong> يقول لك ما هو المطلوب. اضغط على أي سطر لفتح شاشته.",
+        "<strong>✅ أؤكد أني شفت التذكيرات</strong> معناه فقط أنك قرأت. <strong>لا</strong> يُنجز المهمة ولا يلغي الخصم.",
+        "يظل المربع حتى تؤكد، حتى بعد الموعد (لمدة تصل إلى ٧ أيام). <strong>✓ تم</strong> معناها أن المهمة خلصت؛ أكّد لمسح السطر.",
+        "أسبوع الجدول من <strong>السبت إلى الجمعة</strong>.",
+        "لو فرعك محدد <strong>مغلق</strong> في الجدول الأسبوعي، لا تصلك تذكيرات ولا خصومات عنه.",
+        "<strong>١. سجّل حضورك</strong> على كاشير Counterpoint قبل بداية الشيفت. التطبيق يتحقق بنفسه. التأخير حتى ١٠ دقائق مسموح؛ بعدها يوجد خصم، وعدم تسجيل الحضور نهائيًا = خصم ٣ أيام.",
+        "<strong>٢. سجل الهدر</strong> قبل أن تمشي. لا يوجد هدر؟ اضغط <strong>لا هدر</strong>.",
+        "<strong>٣. سجل النظافة</strong> بصورة لقائمة التحقق.",
+        "<strong>٤. إغلاق الشيفت</strong> لو أنت في آخر شيفت في اليوم.",
+        "سجل هدر أو نظافة ناقص = <strong>ربع يوم</strong>. الهدر على آخر شيفت، والنظافة على من فتح الصباح.",
+        "<strong>مرة كل شهر:</strong> حل اختبار التدريب عند ظهوره.",
+      ],
+    },
+    {
+      icon: "⭐",
+      en_title: "Head Barista: Your Extra Tasks",
+      ar_title: "رئيس البريستا: مهامك الإضافية",
+      en_steps: [
+        "<strong>Everything a barista does</strong> on your own shifts, plus the tasks below.",
+        "<strong>Weekly schedule: by Friday noon</strong> for the week starting the next day. A <strong>large red banner</strong> appears from Wednesday and only goes away when the schedule is in. Still empty at Friday noon = <strong>½ day</strong>.",
+        "<strong>Maadi cash deposit:</strong> every week, by Thursday. Reminder from Tuesday.",
+        "<strong>Month end:</strong> count the stock at each open branch (missing count = ½ day), and on the last day deposit all the Maadi drawer cash and bank the petty cash.",
+        "<strong>Maintenance and pest control:</strong> log it in the month it is due (Overheads &amp; Maintenance).",
+        "<strong>FYI — your baristas:</strong> your red box also lists barista tasks that are <strong>not done yet</strong>. Follow up with the person named. A line disappears when they do the task.",
+      ],
+      ar_steps: [
+        "<strong>كل ما يفعله البريستا</strong> في شيفتاتك، بالإضافة إلى المهام التالية.",
+        "<strong>الجدول الأسبوعي: قبل الجمعة ١٢ ظهرًا</strong> للأسبوع الذي يبدأ اليوم التالي. يظهر <strong>تنبيه أحمر كبير</strong> من الأربعاء ولا يختفي إلا بإدخال الجدول. لو ظل فارغًا ظهر الجمعة = <strong>نصف يوم</strong>.",
+        "<strong>إيداع نقدية المعادي:</strong> كل أسبوع قبل الخميس. التذكير من الثلاثاء.",
+        "<strong>نهاية الشهر:</strong> جرد كل فرع مفتوح (جرد ناقص = نصف يوم)، وفي آخر يوم أودِع كل نقدية درج المعادي والعهدة.",
+        "<strong>الصيانة ومكافحة الحشرات:</strong> سجّلها في شهر استحقاقها (المصروفات والصيانة).",
+        "<strong>للعلم — البريستا:</strong> مربعك الأحمر يعرض أيضًا مهام البريستا التي <strong>لم تُنجز بعد</strong>. تابع مع الشخص المذكور. يختفي السطر عندما ينفّذ المهمة.",
+      ],
+    },
+    {
       icon: "🕐",
       en_title: "Clock In (Counterpoint Time Clock)",
       ar_title: "تسجيل الحضور (ساعة Counterpoint)",
@@ -27211,6 +27500,8 @@ routes.app_guide = function (u) {
       ar_title: "الجدول الأسبوعي",
       en_steps: [
         "Tap <strong>Weekly Schedule</strong> to see your shifts for the week.",
+        "A week on screen runs <strong>Saturday to Friday</strong>. Picking any date opens the week that starts on the Saturday before it.",
+        "<strong>Head barista:</strong> submit the coming week by <strong>Friday morning (before 12:00)</strong>. A large red banner shows from Wednesday and stays until the schedule is in.",
         "The schedule shows three tabs: <strong>Maadi</strong>, <strong>OX</strong>, and <strong>Coffee Beats Events</strong> — side by side, day by day.",
         "The <strong>Events tab</strong> pulls live from the Coffee Beats Events Google Calendar. Only days with events appear. An events shift earns an automatic <strong>events bonus</strong> added to your overtime. Events from Special Dates also get a row under the roster: pick a barista, edit their <strong>pay for that day</strong>, or tap <strong>➕ External barista</strong> to add an outside barista with a day rate.",
         "You can see who's working the morning and night shifts each day.",
@@ -27219,6 +27510,8 @@ routes.app_guide = function (u) {
       ],
       ar_steps: [
         "اضغط على <strong>الجدول الأسبوعي</strong> لمعرفة شيفتاتك خلال الأسبوع.",
+        "الأسبوع على الشاشة من <strong>السبت إلى الجمعة</strong>. اختيار أي تاريخ يفتح الأسبوع الذي يبدأ من السبت السابق له.",
+        "<strong>رئيس البريستا:</strong> أرسل جدول الأسبوع القادم قبل <strong>صباح الجمعة (قبل ١٢ ظهرًا)</strong>. يظهر تنبيه أحمر كبير من الأربعاء ويظل حتى يُرسل الجدول.",
         "الجدول يُظهر ثلاثة تبويبات: <strong>المعادي</strong>، <strong>OX</strong>، و<strong>Coffee Beats Events</strong> — جنباً إلى جنب، يوماً بيوم.",
         "تبويب <strong>الفعاليات</strong> يسحب البيانات مباشرةً من تقويم Google الخاص بالفعاليات. تظهر فقط أيام الفعاليات. تُضيف شيفت الفعاليات <strong>بونص تلقائي</strong> إلى الأوفر تايم. الفعاليات المضافة كتواريخ خاصة تظهر أيضاً تحت الجدول: اختر باريستا وعدّل <strong>أجره لهذا اليوم</strong>، أو اضغط <strong>➕ بريستا خارجي</strong> لإضافة باريستا من الخارج بأجر يومي.",
         "يمكنك رؤية من يعمل في الشيفت الصباحي والليلي كل يوم.",
@@ -27991,7 +28284,7 @@ routes.app_guide = function (u) {
   // ── Role-aware guide config ────────────────────────────────────────────────
   // Which "area" each section belongs to, for the grouped reference view.
   const GUIDE_AREA = {
-    "Signing In": "start", "Key Rules — Must Follow": "start", "Test Mode": "admin",
+    "Signing In": "start", "Start Here: Your Tasks & Red Reminders": "start", "Head Barista: Your Extra Tasks": "start", "Key Rules — Must Follow": "start", "Test Mode": "admin",
     "Clock In (Counterpoint Time Clock)": "shift", "Record Waste": "shift", "Shift Close": "shift",
     "Cleaning Log": "shift", "Weekly Schedule": "shift", "Barista Handbook": "shift",
     "Request Leave": "shift", "Restock Alerts & Supplier Orders": "shift",
@@ -28032,7 +28325,7 @@ routes.app_guide = function (u) {
              "<strong>كل شهر:</strong> أنهِ اختبار التدريب عند ظهوره · راجع بطاقة تقييم أدائك.",
              "<strong>حافظ على التحديث:</strong> الـ PIN خاص بك · جهة الطوارئ في الموارد البشرية · مستنداتك في هويتي."],
       },
-      screens: ["Signing In", "Clock In (Counterpoint Time Clock)", "Record Waste", "Cleaning Log",
+      screens: ["Signing In", "Start Here: Your Tasks & Red Reminders", "Clock In (Counterpoint Time Clock)", "Record Waste", "Cleaning Log",
         "Restock Alerts & Supplier Orders", "Shift Close", "Weekly Schedule", "Barista Handbook",
         "Request Leave", "Monthly Training Quiz", "KPI Scorecard", "My Job Description",
         "My HR", "My ID", "Notifications & Alerts", "Suggestions & Complaints", "Leaderboard",
@@ -28042,16 +28335,16 @@ routes.app_guide = function (u) {
       en: { who: "You are a Head Barista.", intro: "You do everything a barista does, plus branch money, inventory, roster and payroll oversight. If you're active this month you also hold both leadership roles automatically." },
       ar: { who: "أنت رئيس بريستا.", intro: "تفعل كل ما يفعله البريستا، بالإضافة إلى أموال الفرع والمخزون والجدول والإشراف على الرواتب. إذا كنت نشطاً هذا الشهر فأنت تحمل الدورين القياديين تلقائياً." },
       duties: {
-        en: ["<strong>All barista shift duties</strong> (stamp, waste, cleaning, restock, shift close).",
-             "<strong>Weekly:</strong> publish/adjust the roster · log the Maadi ATM deposit · review petty cash and its monthly spending.",
+        en: ["<strong>All barista shift duties</strong> (clock in, waste, cleaning, restock, shift close).",
+             "<strong>Weekly:</strong> roster in by Friday noon · log the Maadi ATM deposit · review petty cash and its monthly spending.",
              "<strong>Monthly:</strong> submit the end-of-month Inventory Count · review Staff HR before payroll · run the Leadership End-of-Month Check · <strong>on the last day, deposit ALL the Maadi drawer cash and bank the petty cash so both are 0</strong>.",
              "<strong>Ongoing:</strong> approve leave, enter penalties, keep menu costs and supplier data current."],
         ar: ["<strong>كل واجبات شيفت البريستا</strong> (تسجيل الحضور، هدر، نظافة، إعادة طلب، إغلاق شيفت).",
-             "<strong>أسبوعياً:</strong> نشر/تعديل الجدول · تسجيل إيداع الصراف بالمعادي · مراجعة النثرية ومصروفها الشهري.",
+             "<strong>أسبوعياً:</strong> الجدول قبل الجمعة ١٢ ظهرًا · تسجيل إيداع الصراف بالمعادي · مراجعة النثرية ومصروفها الشهري.",
              "<strong>شهرياً:</strong> تقديم جرد نهاية الشهر · مراجعة الموارد البشرية قبل الرواتب · تشغيل فحص نهاية الشهر القيادي · <strong>في آخر يوم: أودِع كل نقدية درج المعادي وأودِع العهدة في البنك ليصبح الاثنان صفرًا</strong>.",
              "<strong>مستمر:</strong> اعتماد الإجازات، إدخال العقوبات، تحديث تكاليف المنيو وبيانات الموردين."],
       },
-      screens: ["Signing In", "Clock In (Counterpoint Time Clock)", "Record Waste", "Cleaning Log",
+      screens: ["Signing In", "Head Barista: Your Extra Tasks", "Start Here: Your Tasks & Red Reminders", "Clock In (Counterpoint Time Clock)", "Record Waste", "Cleaning Log",
         "Restock Alerts & Supplier Orders", "Shift Close", "Weekly Schedule", "Barista Handbook",
         "Inventory Count (Stock Take)", "Record Purchase", "Event Stock Usage", "Inventory Items & Suppliers",
         "Inventory Intelligence Engine", "Petty Cash", "Maadi Deposits", "Bank Ledger",
@@ -28777,7 +29070,8 @@ function autoApplyMissingLogPenalties() {
     }
   }
   // Withdraw an auto penalty whose log has since been recorded (a phone that synced late).
-  const stale = state.penalties.filter(p => p.auto_missing_log && logExists(p.log_kind, p.date, p.branch));
+  // …or whose branch has since been marked closed for that day.
+  const stale = state.penalties.filter(p => p.auto_missing_log && (logExists(p.log_kind, p.date, p.branch) || branchShut(p.branch, p.date)));
   if (stale.length) {
     const ids = new Set(stale.map(p => p.id));
     state.penalties = state.penalties.filter(p => !ids.has(p.id));
@@ -28910,6 +29204,7 @@ function kpiCustomerScore(userId) {
 // Returns null if no relevant alerts found (score not counted).
 function kpiTeamworkScore(userId, cutoff) {
   const alerts = (state.alert_log || []).filter(a => {
+    if (branchShut(a.branch, a.date)) return false;
     const alertTime = new Date(a.date + "T00:00:00").getTime();
     return alertTime >= cutoff;
   });
@@ -29082,10 +29377,10 @@ function kpiLeadershipScore(userId, month) {
     const effectiveEnd = today < monthEnd ? today : monthEnd;
     const weeksInMonth = new Set();
     for (let d = new Date(monthStart); d <= effectiveEnd; d.setDate(d.getDate() + 1)) {
-      weeksInMonth.add(mondayOf(localISODate(d)));
+      if (!branchShutWeek("maadi", mondayOf(localISODate(d)))) weeksInMonth.add(mondayOf(localISODate(d)));
     }
     const totalWeeks = weeksInMonth.size;
-    if (totalWeeks === 0) return null;
+    if (totalWeeks === 0) return myRole === "budget_inventory" ? invScore : null;
     const weeksWithDeposit = [...weeksInMonth].filter(weekOf =>
       (state.maadi_deposits || []).some(dep => dep.week_of === weekOf)
     ).length;
@@ -29110,6 +29405,7 @@ function runEndOfMonthLeadershipCheck(month, cu) {
   const invMgrId  = headBaristaId || assignment.budget_inventory || assignment.inventory_management;
   if (!invMgrId) { toast("No Head Barista or Inventory Manager assigned for " + month, "warn"); return; }
   const hasSnapshot = (state.snapshots || []).some(s => s.as_of === lastDay);
+  if (tradingBranches(lastDay).every(b => branchShut(b, lastDay))) { toast("Branch closed on " + lastDay + " — no penalty.", "ok"); return; }
   if (hasSnapshot) { toast("✅ Inventory snapshot found for " + lastDay + " — no penalty.", "ok"); return; }
   const already = (state.penalties || []).some(p =>
     p.auto_leadership && p.user_id === invMgrId && p.month === month
@@ -30015,7 +30311,6 @@ routes.my_hr = function(u, params) {
   state.salary_loans   = state.salary_loans   || [];
   state.leaves         = state.leaves         || [];
 
-  if (isHead) { try { const a = scheduleGapAlert(targetUser); if (a) wrap.appendChild(a); } catch (e) { console.warn(e); } }
 
   // Header
   const hdr = el("div", { class: "card", style: { textAlign: "center", marginBottom: "12px", background: "var(--ink)", color: "var(--accent-2)" } });
@@ -31812,7 +32107,7 @@ routes.notifications = function (u) {
 
   // ── Pre-compute data for badge counts ──────────────────────
   const allEngineAlerts = (state.inv_engine_alerts || [])
-    .filter(notHiddenBranchRow)
+    .filter(notHiddenBranchRow).filter(alertBranchOpen)
     .sort((a, b) => {
       if (!a.dismissed && b.dismissed) return -1;
       if (a.dismissed && !b.dismissed) return 1;
@@ -31825,7 +32120,7 @@ routes.notifications = function (u) {
 
   const cutoff = new Date(Date.now() - 30 * 86400000).toISOString().slice(0, 10);
   const legacyAlerts = (state.alert_log || [])
-    .filter(a => a.date >= cutoff && notHiddenBranchRow(a))
+    .filter(a => a.date >= cutoff && notHiddenBranchRow(a) && alertBranchOpen(a))
     .slice()
     .sort((a, b) => b.date.localeCompare(a.date));
 
