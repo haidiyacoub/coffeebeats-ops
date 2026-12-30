@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261228-140 -->
+<!-- CB_BUILD:20261230-303 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261228-140";
+  var BUILD = "20261230-303";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -4165,6 +4165,11 @@ async function _resolveAuth(fbUser) {
     via_master:   claims.via_master === true,
   };
   if (state._auth.role === "owner" || state._auth.role === "accountant") state._auth.branches = activeBranches();
+  // OX took over from Zawya: staff still assigned to Zawya work at OX, so OX shows for them everywhere —
+  // purchase branch picker, lists, schedules, stock (Haïdi, 2026-12-30: "show OX everywhere, we need to
+  // manage its data now"). Their saved profile is untouched; this only widens what they see.
+  const _br = (state._auth.branches || []).map(x => String(x).toLowerCase());
+  if (_br.includes("zawya") && !_br.includes("ox")) state._auth.branches = [...state._auth.branches, "ox"];
 }
 
 // ----- inactivity auto-logout (10 minutes) -----

@@ -893,9 +893,11 @@ async function _runComplianceCheck({ checkCloses }) {
 
   const problems = [];   // { key, text }
   for (const b of complianceBranches(today)) {
+    // A branch marked closed on the schedule gets no missing-task emails at all — not even the
+    // weekly schedule (Haïdi, 2026-12-30: Maadi closed 23 Dec → 10 Jan kept getting them).
+    if (closedToday.has(b)) continue;
     if (!roster.some(r => branchOf(r) === b))
       problems.push({ key: `roster:${sunday}:${b}`, text: `SCHEDULE NOT UPDATED — ${_cap(b)} has no roster for the week starting ${sunday}` });
-    if (closedToday.has(b)) continue;
     // Sign-in stamps retired (attendance is monitored from Counterpoint's Time clock) — no stamp check.
     if (checkCloses && !closes.some(c => branchOf(c) === b))
       problems.push({ key: `close:${b}`, text: `NO SHIFT CLOSE — ${_cap(b)} has no shift close today` });
@@ -996,6 +998,7 @@ exports.dailyComplianceRecap = onSchedule(
     const weekSun = sundayOf(day);
     const weekRows = arr(rosterDoc, "rosters").filter(r => r.week_of === weekSun);
     for (const b of complianceBranches(day)) {
+      if (closedD.has(b)) continue;   // closed that day → no schedule reminder either
       if (!weekRows.some(r => branchOf(r) === b)) {
         missedItems++; if (!missedNames.includes(_cap(b))) missedNames.push(_cap(b));
         lines.push(`❌ ${_cap(b)} MISSED: Weekly schedule NOT submitted for the week of ${weekSun}`);
@@ -1004,7 +1007,10 @@ exports.dailyComplianceRecap = onSchedule(
     if (new Date(day + "T12:00:00").getDay() === 5) {
       const mon = new Date(day + "T12:00:00"); mon.setDate(mon.getDate() - 4);
       const weekOf = localISODate(mon);
-      if (!arr(rosterDoc, "maadi_deposits").some(d => d.week_of === weekOf && !tomb.has(d.id))) {
+      // No takings to deposit when Maadi was closed every day Mon–Fri.
+      const maadiClosedDays = new Set(arr(rosterDoc, "branch_closures").filter(c => branchOf(c) === "maadi" && !tomb.has(c.id)).map(c => c.date));
+      const wholeWeekClosed = [0, 1, 2, 3, 4].every(i => { const d = new Date(mon); d.setDate(d.getDate() + i); return maadiClosedDays.has(localISODate(d)); });
+      if (!wholeWeekClosed && !arr(rosterDoc, "maadi_deposits").some(d => d.week_of === weekOf && !tomb.has(d.id))) {
         missedItems++; if (!missedNames.includes("Maadi")) missedNames.push("Maadi");
         lines.push(`❌ Maadi MISSED: Weekly cash deposit not logged for the week of ${weekOf} (¼ day to the cash manager)`);
       }
