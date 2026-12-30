@@ -4,9 +4,14 @@ service cloud.firestore {
 
     function signedIn()  { return request.auth != null; }
     function userRole()  { return request.auth.token.role; }
-    function isOwner()   { return signedIn() && userRole() == 'owner'; }
+    function isOwner()   { return signedIn() && userRole() == 'owner' && isActive(); }
+    // Deactivating someone cuts them off at once, even on a device that is still signed in: the token
+    // stays valid for up to an hour, so the live staff record is checked too (missing = no access).
+    function isActive()  {
+      return get(/databases/$(database)/documents/staff/$(request.auth.uid)).data.active == true;
+    }
     function isStaff()   {
-      return signedIn() && userRole() in
+      return signedIn() && isActive() && userRole() in
         ['owner', 'accountant', 'head_barista', 'barista', 'manager', 'helper'];
     }
 

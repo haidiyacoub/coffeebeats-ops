@@ -178,6 +178,7 @@ exports.updateStaffPin = onCall({ secrets: [PIN_ENC_KEY] }, async (request) => {
   const isSelf    = callerUid === targetUid;
 
   if (!isOwner && !isSelf) throw new HttpsError("permission-denied", "Not authorised.");
+  await _requireActive(request);
 
   if (!isOwner && isSelf) {
     if (!currentPin) throw new HttpsError("invalid-argument", "currentPin is required.");
@@ -234,17 +235,10 @@ exports.setStaffActive = onCall(async (request) => {
   const { targetUid, active } = request.data;
   if (!targetUid) throw new HttpsError("invalid-argument", "targetUid is required.");
 
-  // Try to update Firebase Auth — may not exist for legacy/migrated users
-  try {
-    await getAuth().updateUser(targetUid, { disabled: !active });
-  } catch (e) {
-    if (e.code !== "auth/user-not-found") throw e;
-    // Legacy user has no Firebase Auth account — just update Firestore below
-  }
-
   const db = getDb();
   await db.collection("staff").doc(targetUid).update({ active });
   await db.collection("staff_public").doc(targetUid).update({ active });
+  await _setAuthAccess(targetUid, active);
   return { ok: true };
 });
 
@@ -282,6 +276,7 @@ exports.updateStaffProfile = onCall(async (request) => {
   const isSelf    = callerUid === targetUid;
 
   if (!isOwner && !isSelf) throw new HttpsError("permission-denied", "Not authorised.");
+  await _requireActive(request);
 
   const db = getDb();
 
@@ -305,10 +300,7 @@ exports.updateStaffProfile = onCall(async (request) => {
       try { await getAuth().setCustomUserClaims(targetUid, { role, branches }); }
       catch (e) { if (e.code !== "auth/user-not-found") throw e; }
     }
-    if (active != null) {
-      try { await getAuth().updateUser(targetUid, { disabled: !active }); }
-      catch (e) { if (e.code !== "auth/user-not-found") throw e; }
-    }
+    if (active != null) await _setAuthAccess(targetUid, active);
 
   } else {
     // Self — only emergency_number allowed
@@ -322,6 +314,20 @@ exports.updateStaffProfile = onCall(async (request) => {
 
 
 // ─── shared helpers ───────────────────────────────────────────────────────────
+// Block/unblock the sign-in account. Blocking also ends every session already open.
+async function _setAuthAccess(uid, active) {
+  try {
+    await getAuth().updateUser(uid, { disabled: !active });
+    if (!active) await getAuth().revokeRefreshTokens(uid);
+  } catch (e) {
+    if (e.code !== "auth/user-not-found") throw e;   // legacy staff with no Auth account
+  }
+}
+// A deactivated person's token can live up to an hour — check the staff record as well.
+async function _requireActive(request) {
+  const snap = await getDb().collection("staff").doc(request.auth.uid).get();
+  if (!snap.exists || snap.data().active !== true) throw new HttpsError("permission-denied", "Account is inactive.");
+}
 function _sumPayments(closes) {
   return closes.reduce(
     (s, c) => ({
@@ -852,8 +858,8 @@ exports.leaveAlert = onDocumentUpdated(
 //  • Close  = every branch needs at least one shift close dated today.
 //  • Waste  = every branch needs a waste-log entry today — "No waste" counts, silence doesn't.
 //  • Roster = the current week (Sunday-based week_of) needs rows for every branch.
-// Branches expected to trade on a date (ISO yyyy-mm-dd): Zawya closed after 2026-11-23, OX opens 2026-12-23.
-const BRANCH_TRADING = { maadi: {}, zawya: { close: "2026-11-23" }, ox: { open: "2026-12-23" } };
+// Branches expected to trade on a date (ISO yyyy-mm-dd): Zawya closed after 2026-11-23, OX has no opening date yet.
+const BRANCH_TRADING = { maadi: {}, zawya: { close: "2026-11-23" }, ox: { open: "9999-12-31" } };   // OX not open yet: set the opening date here and tradingFrom in index.html
 function complianceBranches(ds) {
   return Object.keys(BRANCH_TRADING).filter(b => {
     const l = BRANCH_TRADING[b];

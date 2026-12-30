@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261230-303 -->
+<!-- CB_BUILD:20261230-554 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261230-303";
+  var BUILD = "20261230-554";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -887,7 +887,7 @@ const toast = (msg, kind="") => {
 const BRANCH_LIFECYCLE = {
   maadi: {},
   zawya: { close: "2026-11-23" },
-  ox:    { setup: "2026-11-11", open: "2026-12-22" }  // Haïdi 2026-12-22: open OX now (to enter its inventory); soft opening is 23 Dec
+  ox:    { setup: "2026-11-11", open: "2026-12-22", tradingFrom: "9999-12-31" }  // Haïdi 2026-12-30: not open yet — data can be entered, but no alerts/penalties/reminders. Set tradingFrom to the opening date (also BRANCH_TRADING in functions/index.js).
 };
 const ALL_BRANCHES = ["maadi", "ox", "zawya"];
 const BRANCH_LABELS = { maadi: "Maadi", zawya: "Zawya (archive)", ox: "OX", events: "🎪 Events" };
@@ -932,10 +932,10 @@ function activeBranches(ds) {
 // Branches actually TRADING on a date: opened and not yet closed. Nothing is counted for a branch before
 // it opens (Haïdi, 2026-12-18: "don't count anything for OX till it's open") — no stock alerts, low-stock
 // notices, schedule/attendance checks, dashboards or P&L. Entry pickers still offer it (setup costs).
-// To open OX, set BRANCH_LIFECYCLE.ox.open to its first trading day.
+// `open` = from when the branch shows in data screens; `tradingFrom` = from when alerts and penalties apply.
 function tradingBranches(ds) {
   ds = ds || _brToday();
-  return ALL_BRANCHES.filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return (!l.open || ds >= l.open) && (!l.setup || ds >= l.setup) && (!l.close || ds <= l.close); });
+  return ALL_BRANCHES.filter(b => { const l = BRANCH_LIFECYCLE[b] || {}; return (!l.open || ds >= l.open) && (!l.tradingFrom || ds >= l.tradingFrom) && (!l.setup || ds >= l.setup) && (!l.close || ds <= l.close); });
 }
 function isTradingBranch(b, ds) { return tradingBranches(ds).includes(canonBranch(b)); }
 // Branches that have OPENED up to a date, including ones that have since closed (dashboards, P&L, history).
@@ -946,7 +946,7 @@ function reportBranches(ds) {
 // True when the branch is not trading on that date (before opening or after closing).
 function branchOutsideLifecycle(branch, ds) {
   const l = BRANCH_LIFECYCLE[String(branch || "").toLowerCase()] || {};
-  return !!((l.open && ds < l.open) || (l.close && ds > l.close));
+  return !!((l.open && ds < l.open) || (l.tradingFrom && ds < l.tradingFrom) || (l.close && ds > l.close));
 }
 
 // The branch you last picked (per device) is what every screen opens on, so a save or a background
@@ -9614,7 +9614,7 @@ routes.snapshot_new = function (u) {
 // ---------------- Inventory status (per branch) ----------------
 function invStatusBranches(u) {
   const all = !u || u.role === "owner" || u.role === "accountant";
-  return tradingBranches().filter(b => all || (u.branches || []).includes(b));
+  return reportBranches().filter(b => all || (u.branches || []).includes(b));   // stock screen: includes OX before it trades
 }
 // Last physical count for a branch: latest snapshot taken FOR that branch (snapshots also carry
 // over other branches' values, so we go by snapshot.branch, not by entries).
@@ -26170,6 +26170,8 @@ routes.handbook = function (u) {
         { type: "para", text: "Besides the salary deduction, the Punctuality KPI moves with every working day, scored from your first Counterpoint clock-in of the day (15–30 min early +5, 30+ min early +10, 11–120 min late −20, later −50, no clock-in −100, covering a colleague's shift +50; a day you were still clocked in from the day before is not scored), and a day with no waste entry costs Waste Control points. See Sections 9 and 12." },
         { type: "subheader", text: "If you think a penalty is wrong" },
         { type: "para", text: "Raise it with the head barista or owner within seven days of month-end. Stamps and penalties can be corrected by the owner, and automatic deductions are recalculated or withdrawn when the underlying stamp or log is corrected." },
+        { type: "para", text: "OX has not opened yet: you can enter its data everywhere, but there are no OX reminders, stock alerts, penalties or missed-task emails until the opening date is set." },
+        { type: "para", text: "When a staff member is deactivated, their access ends immediately: they cannot sign in, and any phone or tablet still signed in as them is signed out." },
       ],
       ar_content: [
         { type: "para", text: "كل خصم هو جزء من أجر يوم واحد: الراتب الشهري ÷ 30. معظمها يُطبَّق تلقائياً من التطبيق، والباقي يسجّله المالك أو رئيس البريستا من شاشة الخصومات. يظهر كل خصم في صفحة الموارد البشرية الخاصة بك مع تاريخه وسببه." },
@@ -26196,6 +26198,8 @@ routes.handbook = function (u) {
         { type: "para", text: "إلى جانب خصم الراتب، يتحرك مؤشر الانضباط مع كل يوم عمل، ويُحسب من أول تسجيل حضور لك على Counterpoint في اليوم (مبكر 15–30 دقيقة +5، أكثر من 30 دقيقة +10، متأخر 11–120 دقيقة −20، أكثر −50، بدون تسجيل حضور −100، تغطية شيفت زميل +50؛ اليوم الذي بقيت فيه مسجّلاً من اليوم السابق لا يُحتسب)، ويكلّف اليوم بدون إدخال هدر نقاطاً من مؤشر ضبط الهدر. راجع القسمين 9 و12." },
         { type: "subheader", text: "إذا كنت ترى أن الخصم خاطئ" },
         { type: "para", text: "ارفعه إلى رئيس البريستا أو المالك خلال سبعة أيام من نهاية الشهر. يمكن للمالك تصحيح البصمات والخصومات، وتُعاد حسبة الخصومات التلقائية أو تُسحب عند تصحيح البصمة أو السجل الأصلي." },
+        { type: "para", text: "OX لم يفتتح بعد: يمكنك إدخال بياناته في كل الشاشات، لكن لا توجد تذكيرات أو تنبيهات مخزون أو خصومات أو رسائل مهام فائتة له حتى يتم تحديد تاريخ الافتتاح." },
+        { type: "para", text: "عند إيقاف حساب أحد الموظفين ينتهي وصوله فوراً: لا يمكنه تسجيل الدخول، ويتم تسجيل خروج أي هاتف أو تابلت ما زال مسجلاً باسمه." },
       ]
     },
   ];
@@ -27357,6 +27361,8 @@ routes.app_guide = function (u) {
         "The box stays until you confirm, even after the due date (up to 7 days). <strong>✓ Done</strong> means the task is finished; confirm to clear the line.",
         "Schedule weeks run <strong>Saturday to Friday</strong>.",
         "If your branch is marked <strong>closed</strong> on the Weekly Schedule, you get no reminders and no penalties for it.",
+        "OX has not opened yet: you can enter its data everywhere, but there are no OX reminders, stock alerts, penalties or missed-task emails until the opening date is set.",
+        "A deactivated account loses access immediately, including on any device still signed in.",
         "<strong>1. Clock in</strong> on the Counterpoint till before your shift starts. The app checks this by itself. Up to 10 minutes late is fine; after that there is a deduction, and not clocking in at all costs 3 days.",
         "<strong>2. Waste log</strong> before you leave. Nothing wasted? Tap <strong>No waste</strong>.",
         "<strong>3. Cleaning log</strong> with a photo of the checklist.",
@@ -27370,6 +27376,8 @@ routes.app_guide = function (u) {
         "يظل المربع حتى تؤكد، حتى بعد الموعد (لمدة تصل إلى ٧ أيام). <strong>✓ تم</strong> معناها أن المهمة خلصت؛ أكّد لمسح السطر.",
         "أسبوع الجدول من <strong>السبت إلى الجمعة</strong>.",
         "لو فرعك محدد <strong>مغلق</strong> في الجدول الأسبوعي، لا تصلك تذكيرات ولا خصومات عنه.",
+        "OX لم يفتتح بعد: يمكنك إدخال بياناته في كل الشاشات، لكن لا توجد تذكيرات أو تنبيهات مخزون أو خصومات أو رسائل مهام فائتة له حتى يتم تحديد تاريخ الافتتاح.",
+        "الحساب الموقوف يفقد الوصول فوراً، حتى على أي جهاز ما زال مسجلاً به.",
         "<strong>١. سجّل حضورك</strong> على كاشير Counterpoint قبل بداية الشيفت. التطبيق يتحقق بنفسه. التأخير حتى ١٠ دقائق مسموح؛ بعدها يوجد خصم، وعدم تسجيل الحضور نهائيًا = خصم ٣ أيام.",
         "<strong>٢. سجل الهدر</strong> قبل أن تمشي. لا يوجد هدر؟ اضغط <strong>لا هدر</strong>.",
         "<strong>٣. سجل النظافة</strong> بصورة لقائمة التحقق.",
@@ -33421,7 +33429,22 @@ const renderTimeout = setTimeout(() => {
   }
 }, 3000);
 
+// Signs this device out the moment its account is deactivated (or deleted), even mid-session.
+let _selfUnsub = null;
+function watchOwnAccount(uid) {
+  if (_selfUnsub) { _selfUnsub(); _selfUnsub = null; }
+  if (!uid) return;
+  _selfUnsub = db.collection("staff").doc(uid).onSnapshot(snap => {
+    if (snap.metadata.fromCache) return;   // only the server's answer counts
+    if (!snap.exists || snap.data().active === false) {
+      toast("This account has been deactivated.", "error");
+      auth.signOut();
+    }
+  }, e => console.warn("account watch failed", e));
+}
+
 auth.onAuthStateChanged(async fbUser => {
+  watchOwnAccount(fbUser && fbUser.uid);
   authInitialized = true;
   clearTimeout(renderTimeout);
   await _resolveAuth(fbUser);
