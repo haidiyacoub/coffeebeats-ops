@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261231-534 -->
+<!-- CB_BUILD:20261231-545 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261231-534";
+  var BUILD = "20261231-545";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -10647,7 +10647,8 @@ function invPriceMap() {
     const lt = h[0];
     const prevH = lt ? h.find(x => Math.abs(x.cost - lt.cost) > 1e-9) : null;
     let price = 0, label = "", pack = 0, supplier = "", date = "", at = "", manual = false, prev = null;
-    const manualNewer = e.manual && Number(e.last_unit_price) > 0 && (!lt || (e.updated_at || "") > lt.at);
+    // price_locked: purchases never override the price set here (bakery receipts logged as "1" used to).
+    const manualNewer = e.manual && Number(e.last_unit_price) > 0 && (e.price_locked || !lt || (e.updated_at || "") > lt.at);
     if (manualNewer) {
       price = Number(e.last_unit_price); pack = Number(e.pack_size_canonical) || (lt ? lt.pack : 0); label = e.unit_label || "";
       supplier = e.supplier || ""; at = e.updated_at || ""; date = at.slice(0, 10); manual = true;
@@ -11498,7 +11499,7 @@ routes.purchase_new = function (u) {
           const _op = Number(_old.last_unit_price) || 0;
           const _same = _op > 0 && Math.abs(_np - _op) < 0.005;
           const _chg = _op > 0 && _np > 0 && !_same;
-          if (!_same) {   // price unchanged → leave the entry (and its date) alone
+          if (!_same && !_old.price_locked) {   // price unchanged or locked → leave the entry (and its date) alone
             state.purchase_units[l.inv_item_id] = {
               unit_label: _defd ? (_old.unit_label || "") : (l.purchase_unit || ""),
               pack_size_canonical: _defd ? Number(_old.pack_size_canonical) : (Number(l.pack_size) || 0),
@@ -11511,7 +11512,7 @@ routes.purchase_new = function (u) {
             };
           }
           // Inventory Prices page picks this up automatically; tell the person it moved.
-          if (_chg) toast(`💲 ${item ? item.name : ""}: ${_op} → ${_np} LE (${T("Inventory Prices updated","تم تحديث أسعار المخزون")})`);
+          if (_chg && !_old.price_locked) toast(`💲 ${item ? item.name : ""}: ${_op} → ${_np} LE (${T("Inventory Prices updated","تم تحديث أسعار المخزون")})`);
         }
         return {
           kind: "inventory",
