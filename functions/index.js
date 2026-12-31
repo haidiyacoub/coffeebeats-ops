@@ -814,6 +814,32 @@ exports.inventoryMonthEndCheck = onSchedule(
   }
 );
 
+// ─── countMismatchAlert ───────────────────────────────────────────────────────
+// The app compares each month-end count with the expected stock and saves the result in
+// state/count_checks. A new mismatch emails the owner + head barista once per branch and month.
+exports.countMismatchAlert = onDocumentWritten(
+  { document: "state/count_checks", secrets: [GMAIL_USER, GMAIL_PASS, NOTIFY_TO] },
+  async (event) => {
+    if (!event.data || !event.data.after.exists) return;
+    const open = (event.data.after.data().count_checks || []).filter(r => r && r.status === "open" && (r.items || []).length);
+    for (const r of open) {
+      const flag = getDb().collection("system_flags").doc(`count_mismatch_${r.id}`);
+      try { await flag.create({ at: new Date().toISOString() }); } catch (e) { continue; }   // already sent
+      const lines = [
+        `Coffee Beats — month-end count does not match the logged data`, "",
+        `Branch: ${_cap(r.branch)} · count dated ${r.date} (compared from the count of ${r.since})`,
+        `Responsible: ${r.user_name || "—"}`,
+        `${r.items.length} item(s), EGP ${r.total_value} at cost:`, "",
+        ...r.items.map(x => `• ${x.name}: expected ${x.expected} ${x.unit}, counted ${x.counted} ${x.unit} (${x.diff > 0 ? "+" : ""}${x.diff} ${x.unit}, EGP ${x.value})`),
+        "", "Check for a purchase or waste entry that was not logged, or a counting error. A half-day penalty applies once the owner approves it in the app.",
+      ];
+      try {
+        await _sendEmail(`⚠️ Count mismatch — ${_cap(r.branch)} ${r.month}`, lines.join("\n"), { urgent: true, toHeadBarista: true, penaltyNote: false });
+      } catch (e) { await flag.delete(); throw e; }
+    }
+  }
+);
+
 // ─── leaveAlert ───────────────────────────────────────────────────────────────
 // Fires when the HR chunk is saved. Any leave request that wasn't there before (annual or sick)
 // emails the owner + head barista like the missing-items alerts, including the roster shifts the

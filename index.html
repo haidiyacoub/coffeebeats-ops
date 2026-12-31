@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261230-554 -->
+<!-- CB_BUILD:20261231-534 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261230-554";
+  var BUILD = "20261231-534";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -1672,6 +1672,7 @@ function migrateState(s) {
   s.suggestions         = s.suggestions   || []; // team suggestions & complaints for monthly meetings
   s.special_dates       = s.special_dates || []; // custom events: Zawya screenings, Maadi events, etc.
   s.external_baristas   = s.external_baristas || []; // outsourced staff for events: [{id, name, daily_rate, notes, active}]
+  s.count_checks = s.count_checks || [];   // month-end count vs expected stock, one record per branch+month
   s.event_extra_revenue = s.event_extra_revenue || []; // owner-only: [{id, date, title, amount, by, by_name, at}] — manually added revenue from a Coffee Beats Events day, shown as a separate ops-only line on the P&L (never folded into Total revenue, so it doesn't create a Counterpoint-vs-ops variance)
   s.order_items         = s.order_items   || []; // File 2: per-line items from "Branch order items Month Year"
   s.orders              = s.orders        || []; // File 3: per-order barista attribution from "Branch orders Month Year"
@@ -1906,6 +1907,56 @@ function migrateState(s) {
         active: true, zawya_qty: 0, maadi_qty: 0, last_edited_at: TS });
     }
     s._inv_water_ice_v1 = true;
+  }
+
+  // Haïdi, 2026-12-31: tools in OX (her list + the Coffee Town invoice), category "tools", listed smallest → biggest
+  // (size_rank). OX quantities go in as stock corrections with fixed ids, so devices running this merge instead of doubling.
+  if (!s._inv_tools_v1 && Array.isArray(s.items)) {
+    const TS = "2026-12-31T00:00:00.000Z";
+    const gone = new Set((s.deleted_ids || []).map(t => t && t.id));
+    s.stock_adjustments = s.stock_adjustments || [];
+    [
+      ["shot_glass","Metal Measuring Jigger · ميجر معدن",3],
+      ["espresso_cup","Lady Moka Espresso Cup (in use) · فنجان اسبرسو ليدي موكا",23],
+      ["cortado_cup","Casablanca Cortado Cup · كازبلانكا كورتادو",5],
+      ["flat_white_cup","Casablanca Flat White Cup · كازبلانكا فلات وايت",8],
+      ["capp_mug","Lady Moka Cappuccino Mug (in use) · مج كابتشينو ليدي موكا",20],
+      ["bell","Bell · جرس",1],
+      ["muddler","Muddler (ice crusher) · ميدلر",1],
+      ["tamper","Tamper · مكبس",1],
+      ["whisk_holder","Whisk Holder · ويسك هولدر",1],
+      ["filter_pack_02","Filter Papers 02 (pack of 100) · باكت فلاتر ٠٢",1],
+      ["shaker","Shaker · شيكر",1],
+      ["pitcher_black_550","Black Coffee Beats Pitcher 550 ml · بيتشر كوفي بيتس أسود ٥٥٠ مل",1],
+      ["pitcher","Pitcher · بيتشر",3],
+      ["french_press_350","French Press 350 ml (steel) · فرينش بريس ٣٥٠ مل",3],
+      ["server_450","Mavo Coffee Server 450 ml · كوفي سيرفر Mavo ٤٥٠ مل",1],
+      ["server_03","Coffee Server 03 · سيرفر 03",1],
+      ["whip_pump","Whip Cream Pump (500 ml) · ماكينة ويب كريم",1],
+      ["matcha_set","Matcha Set · طبق ماتشا",1],
+      ["straw_holder","Straw Holder · حامل شاليموه",1],
+      ["sauce_stand","Sauce Stand · حامل صوص",2],
+      ["canister_800","Coffee Canister 800 g · برطمان حفظ القهوة ٨٠٠ جم",2],
+      ["canister_1kg","Coffee Canister 1 kg · برطمان حفظ القهوة ١ كيلو",2],
+      ["scale_mhw","Coffee Scale MHW-3Bomber (1 white, 1 black old) · ميزان القهوة MHW-3Bomber (١ أبيض، ١ أسود قديم)",2],
+      ["hand_grinder","Hand Grinder · مطحنة يدوية",1],
+      ["switch_v60","Switch V60 Set · طقم Switch V60",1],
+      ["gooseneck","Gooseneck Kettle · غلاية برقبة رفيعة (جوزنك)",1],
+      ["knock_box","Knock Box · بوكس تفل القهوة",1],
+      ["bar_mat","Bar Mat · بار مات",4],
+      ["siphon_3","Siphon 3 Cup · سايفون ٣ كوب",1],
+      ["blender","Blender · بلندر",1],
+      ["grinder_manual_big","Big Grinder (manual) · مطحنة كبيرة مانيوال",1],
+      ["grinder_san_remo","Big Grinder San Remo (automatic) · مطحنة سان ريمو أوتوماتيك",1]
+    ].forEach(([key, name, qty], i) => {
+      const id = "inv_tool_" + key, adjId = "adj_tool_ox_" + key;
+      if (!gone.has(id) && !s.items.some(it => it.id === id))
+        s.items.push({ id, name, unit: "unit", category: "tools", size_rank: (i + 1) * 10, active: true, last_edited_at: TS });
+      if (!gone.has(adjId) && !s.stock_adjustments.some(a => a.id === adjId))
+        s.stock_adjustments.push({ id: adjId, branch: "ox", item_id: id, item_name: name, delta: qty, from: 0, to: qty, unit: "unit",
+          note: "Haïdi 2026-12-31: tools in OX", at: TS, by_name: "Haïdi" });
+    });
+    s._inv_tools_v1 = true;
   }
 
   // One-time migration: pre-populate known suppliers per inventory item.
@@ -2151,6 +2202,7 @@ const STATE_CHUNKS = {
   equipment:     ["equipment"],   // fixed-asset register — small/bounded, generic merge-by-id + tombstones. Its paid-from side-effects write into petty_cash / bank_ledger, which sync via the "purchases" chunk.
   media:         ["photo_log", "assets"],
   kpi:           ["kpi_manual", "kpi_logs", "customer_feedback", "alert_log", "kpi_settings", "reorder_actions", "leadership_assignments", "leadership_notifications", "deleted_customer_feedback"],
+  count_checks:  ["count_checks"],  // month-end count mismatches — its own doc so the email trigger can watch it
   task_acks:     ["task_acks"],     // reminder confirmations — pruned to 45 days on write
   tombstones:    ["deleted_ids"],   // ids deleted on any device — unioned, applied on every merge/pull
   meta:          ["_migration_signature_drinks", "_loan_payments_seeded", "version", "created_at", "branch_opening_times", "sales_meta"],
@@ -3774,6 +3826,8 @@ async function pullFromFirestore() {
     startInventorySyncListener();
     startRosterSyncListener();
     startKpiSyncListener();
+    startCountCheckSyncListener();
+    window._cbPulled = true;     // the month-end count check only runs on synced data
     startSuggestionsSyncListener();
     startLogShardSyncListener(); // covers shift-close, cleaning log, sign-in stamp, inventory snapshot
     startConfigSyncListener();   // salary_config, hb_incentive_config, settings
@@ -4008,6 +4062,7 @@ const startPurchasesSyncListener   = _makeLiveListener("purchases",  "purchases"
 const startInventorySyncListener   = _makeLiveListener("users_items","inventory/suppliers");
 const startRosterSyncListener      = _makeLiveListener("roster",     "roster");
 const startKpiSyncListener         = _makeLiveListener("kpi",        "kpi");
+const startCountCheckSyncListener  = _makeLiveListener("count_checks", "count checks");
 const startSuggestionsSyncListener = _makeLiveListener("suggestions","suggestions");
 // Ignore the volatile settings.last_sync/last_pull timestamps so two devices don't
 // endlessly pull each other after every sync — watch only the meaningful config.
@@ -4883,18 +4938,19 @@ async function cbSyrupRenames(u) {
   console.log("[cbSyrupRenames] done", items.map(i => i.id), extra.map(m => m.id));
 }
 
-function computeStock(branch) {
-  // start from this branch's own latest count
-  const last = branchSnapshots(branch).slice(-1)[0];
+function computeStock(branch, upTo) {
+  // start from this branch's own latest count — or, with upTo {base, at, sales}, from an earlier count up to a moment
+  const last = upTo ? upTo.base : branchSnapshots(branch).slice(-1)[0];
   const stock = {};
   for (const it of state.items) stock[it.id] = 0;
   if (last) for (const e of last.entries) if (e.branch === branch) stock[e.item_id] = Number(e.qty) || 0;
   const tsAfter = last ? last.created_at : "0000";
+  const tsTo = upTo ? upTo.at : "9999";
   // apply purchases & waste recorded AFTER the snapshot
   for (const p of state.purchases) {
     if (p.is_test) continue;
     if (p.branch !== branch) continue;
-    if (p.at <= tsAfter) continue;
+    if (p.at <= tsAfter || p.at > tsTo) continue;
     for (const ln of p.lines) {
       if (ln.inv_item_id && stock[ln.inv_item_id] != null) {
         stock[ln.inv_item_id] += Number(ln.qty_canonical) || 0;
@@ -4904,23 +4960,30 @@ function computeStock(branch) {
   for (const w of state.waste) {
     if (w.is_test) continue;
     if (w.branch !== branch) continue;
-    if (w.at <= tsAfter) continue;
+    if (w.at <= tsAfter || w.at > tsTo) continue;
     if (w.inv_item_id && stock[w.inv_item_id] != null) {
       stock[w.inv_item_id] -= Number(w.qty_canonical) || 0;
     }
   }
   // event stock usage (events sold without the till) recorded after the count
   for (const ev of (state.event_consumption || [])) {
-    if (ev.is_test || ev.voided_at || ev.branch !== branch || (ev.at || "") <= tsAfter) continue;
+    if (ev.is_test || ev.voided_at || ev.branch !== branch || (ev.at || "") <= tsAfter || (ev.at || "") > tsTo) continue;
     for (const ln of (ev.lines || [])) if (stock[ln.inv_item_id] != null) stock[ln.inv_item_id] -= Number(ln.qty_canonical) || 0;
   }
   // manual corrections (Ops vs Counterpoint page) recorded after the count
   for (const a of (state.stock_adjustments || [])) {
-    if (a.branch !== branch || (a.at || "") <= tsAfter) continue;
+    if (a.branch !== branch || (a.at || "") <= tsAfter || (a.at || "") > tsTo) continue;
     if (stock[a.item_id] != null) stock[a.item_id] += Number(a.delta) || 0;
   }
   // Maadi: subtract what Counterpoint sold since that count (via recipes)
-  if (_cp.sales && _cp.sales.length && (branch === "maadi" || (_cp.locIds && _cp.locIds[branch]))) {
+  const hasTill = branch === "maadi" || (_cp.locIds && _cp.locIds[branch]);
+  if (upTo && hasTill) {
+    const keep = { sales: _cp.sales, ver: _cp.ver };
+    let used;
+    try { _cp.sales = upTo.sales || []; _cp.ver = "upto" + Date.now() + branch; used = cpSalesUsage(tsAfter, branch).byItem; }
+    finally { _cp.sales = keep.sales; _cp.ver = keep.ver; _cpUsageMemo = null; }
+    for (const id in used) if (stock[id] != null) stock[id] -= used[id];
+  } else if (_cp.sales && _cp.sales.length && hasTill) {
     const used = cpSalesUsage(tsAfter, branch).byItem;
     for (const id in used) if (stock[id] != null) stock[id] -= used[id];
   }
@@ -4980,7 +5043,7 @@ function lowStockItems(branch) {
   const out = [];
   const stocks = computeStock(branch);
   for (const it of state.items) {
-    if (!it.active) continue;
+    if (!it.active || isTool(it)) continue;
     const cfg = (state.inventory_alerts || {})[it.id] || {};
     const threshold = Number(cfg.reorder_threshold_days) > 0
       ? Number(cfg.reorder_threshold_days)
@@ -5143,6 +5206,172 @@ function scanMonthEndCashClose() {
   notifyLeadershipRole("budget_inventory",
     "Month-end: deposit all cash and empty petty cash",
     `Today is the last day of ${st.month}. Deposit ALL the cash in the Maadi drawer (log it under ATM Deposit) and bank the petty cash (Petty Cash → Deposit & start fresh), so the drawer and petty cash are both 0 and the new month starts empty.`);
+}
+
+// ── Month-end count check (Haïdi, 2026-12-31) ────────────────────────────────
+// The month-end count is compared with the expected stock (previous count + purchases − waste − sales).
+// An item is a mismatch when it is off by more than 5% AND more than 50 LE at cost. A mismatch warns the
+// head barista (or store manager) and the owner (email: countMismatchAlert in functions/), and costs the
+// responsible person half a day — once per month-end, applied only when the owner approves it.
+const COUNT_CHECK_FROM = "2026-12-31";
+const COUNT_CHECK_PCT = 0.05, COUNT_CHECK_LE = 50;
+let _countCheckBusy = false;
+
+function countCheckMonthEnds() {
+  const t = localISODate(new Date());
+  const [y, m, d] = t.split("-").map(Number);
+  const prevEnd = localISODate(new Date(y, m - 1, 0));
+  const thisEnd = localISODate(new Date(y, m, 0));
+  return [prevEnd, d === Number(thisEnd.slice(8)) ? thisEnd : null].filter(x => x && x >= COUNT_CHECK_FROM);
+}
+// Branches that traded at some point in that month (a branch not open yet is never penalised).
+function countCheckBranches(lastDay) {
+  const out = new Set();
+  for (let d = 1; d <= Number(lastDay.slice(8)); d++) tradingBranches(lastDay.slice(0, 8) + String(d).padStart(2, "0")).forEach(b => out.add(b));
+  return [...out];
+}
+function countResponsible(branch) {
+  const act = (state.users || []).filter(x => x.active !== false);
+  const here = (x) => !(x.branches || []).length || x.branches.includes(branch);
+  return act.find(x => x.role === "head_barista" && here(x)) || act.find(x => x.role === "head_barista")
+    || act.find(x => x.role === "manager" && here(x)) || null;
+}
+async function countMismatches(branch, lastDay) {
+  const snaps = branchSnapshots(branch).filter(s => !s.is_test && _snapBranch(s) === branch);
+  const first = snaps.findIndex(s => s.as_of === lastDay);
+  if (first < 0) return null;                       // not counted at month end
+  const base = branchSnapshots(branch).filter(s => !s.is_test && s.created_at < snaps[first].created_at).slice(-1)[0];
+  if (!base) return null;                           // first count ever: nothing to compare with
+  // the latest month-end value of every item actually typed in
+  const counted = {};
+  for (const s of snaps.filter(s => s.as_of === lastDay)) {
+    const ids = s.counted_item_ids || (s.entries || []).filter(e => e.branch === branch).map(e => e.item_id);
+    for (const id of ids) {
+      const q = branchSnapshotEntries(s, branch, id);
+      if (q != null) counted[id] = { qty: q, at: s.created_at, by: s.created_by_name || "" };
+    }
+  }
+  // items counted at least once before (a brand-new item has no expected figure)
+  const known = new Set();
+  for (const s of snaps.slice(0, first))
+    (s.counted_item_ids || (s.entries || []).filter(e => e.branch === branch).map(e => e.item_id)).forEach(id => known.add(id));
+  const lastAt = Object.values(counted).map(c => c.at).sort().slice(-1)[0];
+  await Promise.all([loadCpCatalog(), loadCpSales()]);
+  if (_cp.failed) throw new Error("sales not loaded");
+  const q = await db.collection("counterpoint_sales")
+    .where("createdAt", ">=", base.created_at).where("createdAt", "<=", lastAt).get();
+  const sales = q.docs.map(d => d.data());
+  const prices = invPriceMap();
+  const expectedAt = {};
+  const items = [];
+  for (const id in counted) {
+    if (!known.has(id)) continue;
+    const it = (state.items || []).find(x => x.id === id);
+    if (!it || !it.active) continue;
+    const c = counted[id];
+    expectedAt[c.at] = expectedAt[c.at] || computeStock(branch, { base, at: c.at, sales });
+    const expected = Math.round((Number(expectedAt[c.at][id]) || 0) * 100) / 100;
+    const diff = Math.round((c.qty - expected) * 100) / 100;
+    const cost = Number(prices[id] && prices[id].cost) || 0;
+    const value = Math.round(Math.abs(diff) * cost);
+    if (Math.abs(diff) > COUNT_CHECK_PCT * Math.abs(expected) && value > COUNT_CHECK_LE)
+      items.push({ item_id: id, name: it.name, unit: it.unit || "", expected, counted: c.qty, diff, value, by: c.by });
+  }
+  items.sort((a, b) => b.value - a.value);
+  return { items, since: base.as_of || String(base.created_at).slice(0, 10) };
+}
+// Writes one record per branch and month. Stays up to date until the owner decides (a purchase or
+// waste entry synced late, or a recount, can clear it).
+async function scanCountMismatches() {
+  if (_countCheckBusy || !db || !window._cbPulled || isTestMode()) return;
+  _countCheckBusy = true;
+  try {
+    let changed = false;
+    for (const lastDay of countCheckMonthEnds()) {
+      for (const branch of countCheckBranches(lastDay)) {
+        const id = `cc_${branch}_${lastDay.slice(0, 7)}`;
+        const had = (state.count_checks || []).find(r => r.id === id);
+        if (had && (had.status === "approved" || had.status === "dismissed")) continue;
+        const res = await countMismatches(branch, lastDay);
+        if (!res) continue;
+        const status = res.items.length ? "open" : "cleared";
+        const sig = (xs) => JSON.stringify((xs || []).map(x => [x.item_id, x.expected, x.counted]));
+        if (had && had.status === status && sig(had.items) === sig(res.items)) continue;
+        const who = countResponsible(branch);
+        const rec = { id, branch, date: lastDay, month: lastDay.slice(0, 7), since: res.since, items: res.items,
+          total_value: res.items.reduce((a, x) => a + x.value, 0), status,
+          user_id: who ? who.id : "", user_name: who ? who.name : "",
+          at: had ? had.at : new Date().toISOString(), updated_at: new Date().toISOString() };
+        state.count_checks = (state.count_checks || []).filter(r => r.id !== id).concat(rec);
+        changed = true;
+        if (status === "open") notifyHaidi(`Count mismatch — ${branchLabel(branch)}`, `${res.items.length} item(s), ${money(rec.total_value)} at cost (${lastDay}).`);
+      }
+    }
+    if (changed) { saveState(); render(); }
+  } catch (e) { console.warn("count check", e); }
+  finally { _countCheckBusy = false; }
+}
+function decideCountCheck(rec, approve, u) {
+  if (u.role !== "owner") return;
+  const stampIt = (status) => {
+    state.count_checks = (state.count_checks || []).map(r => r.id === rec.id
+      ? { ...r, status, decided_by: u.name, decided_at: new Date().toISOString(), updated_at: new Date().toISOString() } : r);
+  };
+  if (!approve) {
+    if (!confirm(T("Dismiss this mismatch? No penalty will be applied.", "تجاهل هذا الفرق؟ لن يتم تطبيق خصم."))) return;
+    stampIt("dismissed"); saveState(); render(); return;
+  }
+  const person = (state.users || []).find(x => x.id === rec.user_id);
+  if (!person) return toast("No head barista or store manager to penalise", "error");
+  const pid = `pen_cc_${rec.month}_${person.id}`;   // one per month-end, however many branches are off
+  const already = (state.penalties || []).some(p => p.id === pid);
+  const salary = getSalaryForMonth(person.id, rec.month);
+  if (!already && !(salary > 0)) return toast(`No monthly salary set for ${person.name} — set it in Salaries first`, "error");
+  const amount = already ? 0 : penaltyAmount("half_day", salary);
+  if (!confirm(already
+    ? T(`${person.name} already has the half-day for this month-end. Mark this branch as confirmed?`, `تم تطبيق خصم نصف اليوم بالفعل. تأكيد هذا الفرع؟`)
+    : T(`Deduct half a day (${money(amount)}) from ${person.name}?`, `خصم نصف يوم (${money(amount)}) من ${person.name}؟`))) return;
+  if (!already) {
+    const s = stamp();
+    _untombstone(pid);
+    state.penalties = (state.penalties || []).concat({
+      id: pid, user_id: person.id, barista: person.name, branch: rec.branch,
+      kind: "half_day", kind_label: "Half day", amount,
+      date: rec.date, month: payMonth(rec.date),
+      reason_code: "count_mismatch", reason: "Month-end count mismatch",
+      note: `Month-end count of ${rec.date} did not match the logged data`,
+      salary_at_time: salary, by: s.by, by_name: s.by_name, at: s.at,
+    });
+  }
+  stampIt("approved"); saveState(); render();
+}
+// Warning cards: the owner approves or dismisses; the responsible person sees what is off.
+function countMismatchCards(u) {
+  const box = el("div", {});
+  if (!["owner", "head_barista", "manager"].includes(u.role)) return box;
+  const open = (state.count_checks || []).filter(r => r.status === "open" && (u.role === "owner" || r.user_id === u.id));
+  for (const r of open) {
+    const card = el("div", { class: "card", style: { borderColor: "var(--bad)", background: "#fff5f5", marginTop: "12px" } });
+    card.appendChild(el("div", { style: { color: "var(--bad)", fontWeight: "700" } },
+      T(`⚠ Count mismatch — ${branchLabel(r.branch)}, ${r.date}`, `⚠ فرق في الجرد — ${branchLabel(r.branch)}، ${r.date}`)));
+    card.appendChild(el("div", { class: "muted small", style: { margin: "4px 0 8px" } },
+      T(`${r.items.length} item(s), ${money(r.total_value)} at cost, since the count of ${r.since}. Responsible: ${r.user_name || "—"} (half day once approved by the owner). A missing purchase or waste entry, or a wrong count, can explain it.`,
+        `${r.items.length} صنف، ${money(r.total_value)} بالتكلفة، منذ جرد ${r.since}. المسؤول: ${r.user_name || "—"} (خصم نصف يوم بعد موافقة المالك). قد يكون السبب مشتريات أو هدر غير مسجّل أو خطأ في الجرد.`)));
+    const more = el("details", {});   // five biggest shown, the rest folded away
+    if (r.items.length > 5) more.appendChild(el("summary", { class: "muted small", style: { cursor: "pointer", padding: "6px 0" } }, T(`Show the other ${r.items.length - 5} item(s)`, `عرض باقي الأصناف (${r.items.length - 5})`)));
+    r.items.forEach((x, i) => (i < 5 ? card : more).appendChild(el("div", { class: "kv" }, [
+      el("div", { class: "k" }, [ el("div", {}, x.name),
+        el("div", { class: "muted small" }, T(`expected ${fmtQty(x.expected, x.unit)} · counted ${fmtQty(x.counted, x.unit)}${x.by ? " by " + x.by : ""}`, `المتوقع ${fmtQty(x.expected, x.unit)} · المعدود ${fmtQty(x.counted, x.unit)}${x.by ? " بواسطة " + x.by : ""}`)) ]),
+      el("div", { class: "v", style: { textAlign: "right", color: "var(--bad)", fontWeight: "600" } }, `${x.diff > 0 ? "+" : "−"}${fmtQty(Math.abs(x.diff), x.unit)} · ${money(x.value)}`),
+    ])));
+    if (r.items.length > 5) card.appendChild(more);
+    if (u.role === "owner") card.appendChild(el("div", { style: { display: "flex", gap: "8px", marginTop: "10px", flexWrap: "wrap" } }, [
+      el("button", { class: "btn", onClick: () => decideCountCheck(r, true, u) }, T("Approve half-day penalty", "الموافقة على خصم نصف يوم")),
+      el("button", { class: "btn ghost", onClick: () => decideCountCheck(r, false, u) }, T("Dismiss", "تجاهل")),
+    ]));
+    box.appendChild(card);
+  }
+  return box;
 }
 
 function scanCashDepositPenalties() {
@@ -5649,7 +5878,7 @@ function invDetectLowStockAlerts(branch, salesData, recipes) {
   const out = [];
   const stocks = computeStock(branch);
   for (const it of (state.items || [])) {
-    if (!it.active) continue;
+    if (!it.active || isTool(it)) continue;
     const threshold = invAdjustedReorderThreshold(it.id, branch, salesData, recipes);
     if (threshold <= 0) continue;
     const stock = stocks[it.id] || 0;
@@ -5669,7 +5898,7 @@ function invDetectCriticalStockAlerts(branch, salesData, recipes) {
   const out = [];
   const stocks = computeStock(branch);
   for (const it of (state.items || [])) {
-    if (!it.active) continue;
+    if (!it.active || isTool(it)) continue;
     const cfg = (state.inv_engine.thresholds || {})[it.id] || {};
     if (cfg.priority !== "Critical") continue;
     const days = invStockLongevity(it.id, branch, salesData, recipes);
@@ -5688,7 +5917,7 @@ function invDetectDeadInventoryAlerts(branch, salesData, recipes) {
   const deadDays = (state.inv_engine.settings || {}).dead_stock_days || 30;
   const cutoff = localISODate(new Date(Date.now() - deadDays * 86400000));
   for (const it of (state.items || [])) {
-    if (!it.active) continue;
+    if (!it.active || isTool(it)) continue;
     const stock = stocks[it.id] || 0;
     if (stock <= 0) continue;
     // check if any consumption in the window
@@ -5703,7 +5932,7 @@ function invDetectDeadInventoryAlerts(branch, salesData, recipes) {
 function invDetectSupplierDelayRisk(branch, salesData, recipes) {
   const out = [];
   for (const it of (state.items || [])) {
-    if (!it.active) continue;
+    if (!it.active || isTool(it)) continue;
     const leadTime = invGetLeadTime(it.id);
     const days = invStockLongevity(it.id, branch, salesData, recipes);
     if (isFinite(days) && days < leadTime * 1.5) {
@@ -5720,7 +5949,7 @@ function invDetectConsumptionSpike(branch, salesData, recipes) {
   const spikeMultiplier = (state.inv_engine.settings || {}).spike_multiplier || 1.5;
   const maWindow = (state.inv_engine.settings || {}).ma_window_days || 7;
   for (const it of (state.items || [])) {
-    if (!it.active) continue;
+    if (!it.active || isTool(it)) continue;
     const series = invDailyUsageSeries(it.id, branch, salesData, recipes, 37);
     if (series.length < maWindow + 7) continue;
     const historicalAvg = series.slice(0, series.length - maWindow).reduce((s, p) => s + p.usage, 0) / (series.length - maWindow);
@@ -7834,6 +8063,8 @@ routes.home = function (u) {
   try { scanCashDepositReminders(); } catch (e) { console.warn(e); }
   try { scanCashDepositPenalties(); } catch (e) { console.warn(e); }
   try { scanPettyCashMonthReset(); } catch (e) { console.warn(e); }
+  wrap.appendChild(countMismatchCards(u));
+  scanCountMismatches();
   try { scanMonthEndCashClose(); } catch (e) { console.warn(e); }
   try { runEngineAlertScan(); } catch (e) { console.warn(e); }
   const _moNote = monthLeftoverNote(u);
@@ -9168,7 +9399,7 @@ routes.snapshot_new = function (u) {
       { value: "puree", label: "Puree" }, { value: "syrup", label: "Syrup" },
       { value: "sauce", label: "Sauce" }, { value: "dairy-extras", label: "Dairy Extras" },
       { value: "halo-snacks", label: "Halo Snacks" }, { value: "beverages", label: "Beverages" },
-      { value: "packaging", label: "Packaging" }, { value: "maintenance", label: "Maintenance" },
+      { value: "packaging", label: "Packaging" }, { value: "maintenance", label: "Maintenance" }, { value: "tools", label: "Tools · أدوات" },
     ];
     const addItemBtn = el("button", { class: "btn ghost", style: { marginBottom: "10px", fontSize: "13px" } }, "＋ Add Item");
     addItemBtn.addEventListener("click", () => {
@@ -9214,8 +9445,16 @@ routes.snapshot_new = function (u) {
       ? T(`Expected stock already subtracts ${cpu.sales} Counterpoint sale(s) since the last count.`, `المخزون المتوقع يخصم ${cpu.sales} عملية بيع من Counterpoint منذ آخر جرد.`)
       : "";
     const q = search.value.trim().toLowerCase();
-    const items = state.items.filter(i => i.active && (q==="" || cbMatch(i.name, q)));
+    const shown = state.items.filter(i => i.active && (q==="" || cbMatch(i.name, q)));
+    // Tools come last, smallest → biggest (size_rank; tools added by hand go to the end).
+    const items = [...shown.filter(i => !isTool(i)),
+      ...shown.filter(isTool).sort((a, b) => (a.size_rank || 1e9) - (b.size_rank || 1e9) || a.name.localeCompare(b.name))];
+    let toolsHead = false;
     for (const it of items) {
+      if (isTool(it) && !toolsHead) {
+        toolsHead = true;
+        list.appendChild(el("h2", { style: { margin: "14px 0 0" } }, T("🔧 Tools — small to big","🔧 الأدوات — من الصغير إلى الكبير")));
+      }
       const pre = stock[it.id] || 0;
       // Blank placeholder so barista can clearly see what they type (not the prefill).
       const inp = inputs[it.id] || el("input", {
@@ -9264,7 +9503,7 @@ routes.snapshot_new = function (u) {
             { value: "puree", label: "Puree" }, { value: "syrup", label: "Syrup" },
             { value: "sauce", label: "Sauce" }, { value: "dairy-extras", label: "Dairy Extras" },
             { value: "halo-snacks", label: "Halo Snacks" }, { value: "beverages", label: "Beverages" },
-            { value: "packaging", label: "Packaging" }, { value: "maintenance", label: "Maintenance" },
+            { value: "packaging", label: "Packaging" }, { value: "maintenance", label: "Maintenance" }, { value: "tools", label: "Tools · أدوات" },
           ];
           openPrompt({
             title: `Edit item: ${it.name}`,
@@ -9299,12 +9538,12 @@ routes.snapshot_new = function (u) {
         el("div", { class: "grow" }, [
           titleRow,
           el("div", { class: "sub" }, T(`${it.category} · theoretical ${fmtQty(pre, it.unit)}`, `${it.category} · نظري ${fmtQty(pre, it.unit)}`)),
-          el("div", { class: "sub", style: subStyle }, T(`${coverTxt} · daily use ~${fmtQty(usage, it.unit)}`, `${coverTxt} · الاستهلاك اليومي ~${fmtQty(usage, it.unit)}`)),
+          isTool(it) ? null : el("div", { class: "sub", style: subStyle }, T(`${coverTxt} · daily use ~${fmtQty(usage, it.unit)}`, `${coverTxt} · الاستهلاك اليومي ~${fmtQty(usage, it.unit)}`)),
         ]),
         el("div", { style: { display: "flex", flexDirection: "column", gap: "4px", alignItems: "flex-end" } }, [
           inp,
           el("div", { class: "sub", style: { textAlign: "right" } }, it.unit),
-          thresholdBtn,
+          isTool(it) ? null : thresholdBtn,
         ]),
       ]));
     }
@@ -9402,6 +9641,7 @@ routes.snapshot_new = function (u) {
     // Predictive low-stock scan — surfaces items that just dipped under their
     // reorder threshold, based on usage implied by the fresh count + purchases.
     try { scanAndNotifyLowStock(); } catch (e) { console.warn(e); }
+    scanCountMismatches();
     renderUndo();
     draw();
   }
@@ -9618,6 +9858,8 @@ function invStatusBranches(u) {
 }
 // Last physical count for a branch: latest snapshot taken FOR that branch (snapshots also carry
 // over other branches' values, so we go by snapshot.branch, not by entries).
+// Tools (cups, grinders, scales…) are counted but never used up: no stock-out, usage or reorder alerts.
+function isTool(it) { return !!it && it.category === "tools"; }
 function _snapBranch(s) { return s.branch || String(s.notes || "").split(" ")[0]; }
 function inventoryStatusData(branch) {
   const snaps = (state.snapshots || []).filter(s => _snapBranch(s) === branch)
@@ -9632,7 +9874,7 @@ function inventoryStatusData(branch) {
   const stocks = computeStock(branch);
   const rows = [];
   for (const it of (state.items || [])) {
-    if (!it.active) continue;
+    if (!it.active || isTool(it)) continue;
     const cfg = (state.inventory_alerts || {})[it.id] || {};
     const threshold = Number(cfg.reorder_threshold_days) > 0 ? Number(cfg.reorder_threshold_days) : 7;
     const stock = stocks[it.id] || 0;
@@ -9771,6 +10013,7 @@ async function importInventoryStatusXlsx(file, u, onDone) {
   saveState();
   toast(T("Counts imported — stock status updated","تم استيراد الأعداد — تم تحديث حالة المخزون"));
   try { scanAndNotifyLowStock(); } catch (e) { console.warn(e); }
+  scanCountMismatches();
   onDone && onDone();
 }
 
@@ -9935,7 +10178,7 @@ routes.supplier_list = function (u) {
     { value: "sauce",        label: "Sauce" },         { value: "dairy-extras", label: "Dairy Extras" },
     { value: "halo-snacks",  label: "Halo Snacks" },   { value: "snacks",       label: "Snacks" },
     { value: "beverages",    label: "Beverages" },     { value: "packaging",    label: "Packaging" },
-    { value: "maintenance",  label: "Maintenance" },
+    { value: "maintenance",  label: "Maintenance" }, { value: "tools", label: "Tools · أدوات" },
   ];
 
   let items = (state.items || []).filter(it => it.active !== false).sort((a,b) => a.name.localeCompare(b.name));
@@ -10450,7 +10693,7 @@ routes.inventory_prices = function (u) {
   const canEdit = u.role === "owner" || u.role === "accountant";
   const catLabel = (v) => ({ "coffee-beans":"Coffee Beans", milk:"Milk", tea:"Tea", powder:"Powder", spices:"Spices", sugar:"Sugar",
     puree:"Puree", syrup:"Syrup", sauce:"Sauce", "dairy-extras":"Dairy Extras", "halo-snacks":"Halo Snacks", snacks:"Snacks",
-    beverages:"Beverages", packaging:"Packaging", maintenance:"Maintenance" })[v] || v || "Other";
+    beverages:"Beverages", packaging:"Packaging", maintenance:"Maintenance", tools:"Tools · أدوات" })[v] || v || "Other";
 
   const wrap = el("div", {});
   wrap.appendChild(header(T("Inventory Prices","أسعار المخزون"),
@@ -10673,7 +10916,7 @@ routes.items_list = function (u) {
     { value: "halo-snacks",   label: "Halo Snacks" },
     { value: "beverages",     label: "Beverages" },
     { value: "packaging",     label: "Packaging" },
-    { value: "maintenance",   label: "Maintenance" },
+    { value: "maintenance",   label: "Maintenance" }, { value: "tools", label: "Tools · أدوات" },
   ];
   const catLabel = v => (INV_CATEGORIES.find(c => c.value === v) || {}).label || v;
 
@@ -13316,6 +13559,7 @@ const PENALTY_REASONS = [
   { label: "Weekly schedule not submitted",                value: "schedule_not_submitted", defaultKind: "half_day" },
   { label: "Missing waste log (last shift)",               value: "missing_waste_log",    defaultKind: "quarter_day" },
   { label: "Missing cleaning log (opening shift)",         value: "missing_cleaning_log", defaultKind: "quarter_day" },
+  { label: "Month-end count mismatch",                     value: "count_mismatch",       defaultKind: "half_day" },
   { label: "Other",                                        value: "other",        defaultKind: null },
 ];
 // Repeat-offender doubling for MANUALLY recorded penalties (mirrors the automatic
@@ -13479,6 +13723,8 @@ routes.penalties = function (u) {
     btnRow.appendChild(el("button", { class: "btn secondary", onClick: () => addBaristaQuick() }, "➕ Add new barista"));
   }
   wrap.appendChild(btnRow);
+  wrap.appendChild(countMismatchCards(u));
+  scanCountMismatches();
 
   // ── Counterpoint time-clock attendance (from 1 Dec 2026): clock-in vs roster, per day ──
   if (localISODate(new Date()) >= CP_ATTENDANCE_START) wrap.appendChild(cpAttendanceCard(u, canEnter));
@@ -16900,7 +17146,7 @@ routes.counterpoint_stock = function (u) {
       const opsStock = computeStock(branch);
       const cpRows = stockSnap.docs.map(d => d.data()).filter(r => r.locationId === maadiId);
       const cpBySku = new Map(cpRows.map(r => [r.sku, r]));
-      const rows = (state.items || []).filter(i => i.active !== false).map(i => {
+      const rows = (state.items || []).filter(i => i.active !== false && !isTool(i)).map(i => {
         // an explicit link (item.cp_sku) wins over matching by name
         const r = (i.cp_sku && cpBySku.get(i.cp_sku)) || cpByName.get(nrm(i.name));
         if (!r) return { name: i.name, id: i.id, miss: true };
@@ -25786,7 +26032,8 @@ routes.handbook = function (u) {
         {"type": "subheader", "text": "البريستا: كل شيفت"},
         {"type": "bullets", "items": ["<strong>١. سجّل حضورك</strong> على كاشير Counterpoint قبل بداية الشيفت. التطبيق يتحقق بنفسه. التأخير حتى ١٠ دقائق مسموح؛ بعدها يوجد خصم، وعدم تسجيل الحضور نهائيًا = خصم ٣ أيام.", "<strong>٢. سجل الهدر</strong> قبل أن تمشي. لا يوجد هدر؟ اضغط <strong>لا هدر</strong>.", "<strong>٣. سجل النظافة</strong> بصورة لقائمة التحقق.", "<strong>٤. إغلاق الشيفت</strong> لو أنت في آخر شيفت في اليوم.", "سجل هدر أو نظافة ناقص = <strong>ربع يوم</strong>. الهدر على آخر شيفت، والنظافة على من فتح الصباح.", "<strong>مرة كل شهر:</strong> حل اختبار التدريب عند ظهوره."]},
         {"type": "subheader", "text": "رئيس البريستا: مهام إضافية"},
-        {"type": "bullets", "items": ["<strong>كل ما يفعله البريستا</strong> في شيفتاتك، بالإضافة إلى المهام التالية.", "<strong>الجدول الأسبوعي: قبل الجمعة ١٢ ظهرًا</strong> للأسبوع الذي يبدأ اليوم التالي. يظهر <strong>تنبيه أحمر كبير</strong> من الأربعاء ولا يختفي إلا بإدخال الجدول. لو ظل فارغًا ظهر الجمعة = <strong>نصف يوم</strong>.", "<strong>إيداع نقدية المعادي:</strong> كل أسبوع قبل الخميس. التذكير من الثلاثاء.", "<strong>نهاية الشهر:</strong> جرد كل فرع مفتوح (جرد ناقص = نصف يوم)، وفي آخر يوم أودِع كل نقدية درج المعادي والعهدة.", "<strong>الصيانة ومكافحة الحشرات:</strong> سجّلها في شهر استحقاقها (المصروفات والصيانة).", "<strong>للعلم — البريستا:</strong> مربعك الأحمر يعرض أيضًا مهام البريستا التي <strong>لم تُنجز بعد</strong>. تابع مع الشخص المذكور. يختفي السطر عندما ينفّذ المهمة."]},
+        {"type": "bullets", "items": ["<strong>كل ما يفعله البريستا</strong> في شيفتاتك، بالإضافة إلى المهام التالية.", "<strong>الجدول الأسبوعي: قبل الجمعة ١٢ ظهرًا</strong> للأسبوع الذي يبدأ اليوم التالي. يظهر <strong>تنبيه أحمر كبير</strong> من الأربعاء ولا يختفي إلا بإدخال الجدول. لو ظل فارغًا ظهر الجمعة = <strong>نصف يوم</strong>.", "<strong>إيداع نقدية المعادي:</strong> كل أسبوع قبل الخميس. التذكير من الثلاثاء.", "<strong>نهاية الشهر:</strong> جرد كل فرع مفتوح (جرد ناقص = نصف يوم)، وفي آخر يوم أودِع كل نقدية درج المعادي والعهدة.",
+        "<strong>تطابق الجرد:</strong> يقارن التطبيق جرد نهاية الشهر بالمتوقع. أي صنف مختلف بأكثر من 5% وبأكثر من 50 جنيه يرسل تحذيرًا لك وللمالك بالبريد، و<strong>نصف يوم</strong> بعد موافقة المالك. سجّل كل المشتريات والهدر أولاً بأول.", "<strong>الصيانة ومكافحة الحشرات:</strong> سجّلها في شهر استحقاقها (المصروفات والصيانة).", "<strong>للعلم — البريستا:</strong> مربعك الأحمر يعرض أيضًا مهام البريستا التي <strong>لم تُنجز بعد</strong>. تابع مع الشخص المذكور. يختفي السطر عندما ينفّذ المهمة."]},
       ]
     },
     {
@@ -26163,7 +26410,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "5. Conduct (logged by the owner / head barista)" },
         { type: "bullets", items: ["Not following the rules, or not updating the app/site as required: ½ day.", "Hygiene or uniform violation: ½ day.", "A no show logged by hand rather than by the automatic check: 3 days.", "From your 2nd conduct penalty in a month, every further conduct penalty that month is doubled."] },
         { type: "subheader", text: "6. Schedule and leadership duties" },
-        { type: "bullets", items: ["Head barista: weekly schedule (Saturday to Friday) not submitted by Friday noon for a branch they run: ½ day.", "Budget & Inventory Manager: inventory not updated at month end: ½ day.", "Rostering rule: a barista cannot be put on the same day and shift at two branches."] },
+        { type: "bullets", items: ["Head barista: weekly schedule (Saturday to Friday) not submitted by Friday noon for a branch they run: ½ day.", "Budget & Inventory Manager: inventory not updated at month end: ½ day.", "Head barista (or store manager): the month-end count does not match the logged data: ½ day, once per month-end, after the owner approves it. A mismatch is an item off by more than 5% and more than 50 LE at cost from what is expected (previous count + purchases − waste − sales).", "Rostering rule: a barista cannot be put on the same day and shift at two branches."] },
         { type: "subheader", text: "Task reminders (barista and head barista)" },
         { type: "para", text: "See section 0, <strong>New here?</strong>, for how the red reminders work. Confirming a reminder does not complete the task." },
         { type: "subheader", text: "7. KPI effects (separate from pay)" },
@@ -26193,7 +26440,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "5. السلوك (يسجّله المالك / رئيس البريستا)" },
         { type: "bullets", items: ["عدم الالتزام بالقواعد أو عدم تحديث التطبيق/الموقع كما هو مطلوب: نصف يوم.", "مخالفة النظافة الشخصية أو الزي الموحد: نصف يوم.", "غياب مُسجَّل يدوياً وليس عبر الفحص التلقائي: 3 أيام.", "من خصم السلوك الثاني في الشهر، يُضاعَف كل خصم سلوك لاحق في ذلك الشهر."] },
         { type: "subheader", text: "6. مهام الجدول والقيادة" },
-        { type: "bullets", items: ["رئيس البريستا: عدم تقديم الجدول الأسبوعي (السبت–الجمعة) لفرع يديره قبل الجمعة ١٢ ظهرًا: نصف يوم.", "مدير الميزانية والمخزون: عدم تحديث المخزون في نهاية الشهر: نصف يوم.", "دور حالة النقد: عدم تسجيل إيداع المعادي الأسبوعي: ربع يوم.", "قاعدة الجدول: لا يمكن وضع باريستا في نفس اليوم والشيفت في فرعين."] },
+        { type: "bullets", items: ["رئيس البريستا: عدم تقديم الجدول الأسبوعي (السبت–الجمعة) لفرع يديره قبل الجمعة ١٢ ظهرًا: نصف يوم.", "مدير الميزانية والمخزون: عدم تحديث المخزون في نهاية الشهر: نصف يوم.", "دور حالة النقد: عدم تسجيل إيداع المعادي الأسبوعي: ربع يوم.", "رئيس البريستا (أو مدير الفرع): جرد نهاية الشهر لا يطابق البيانات المسجّلة: نصف يوم مرة واحدة لكل نهاية شهر، بعد موافقة المالك. الفرق = صنف يختلف بأكثر من 5% وبأكثر من 50 جنيه بالتكلفة عن المتوقع (الجرد السابق + المشتريات − الهدر − المبيعات).", "قاعدة الجدول: لا يمكن وضع باريستا في نفس اليوم والشيفت في فرعين."] },
         { type: "subheader", text: "7. تأثيرات مؤشرات الأداء (منفصلة عن الراتب)" },
         { type: "para", text: "إلى جانب خصم الراتب، يتحرك مؤشر الانضباط مع كل يوم عمل، ويُحسب من أول تسجيل حضور لك على Counterpoint في اليوم (مبكر 15–30 دقيقة +5، أكثر من 30 دقيقة +10، متأخر 11–120 دقيقة −20، أكثر −50، بدون تسجيل حضور −100، تغطية شيفت زميل +50؛ اليوم الذي بقيت فيه مسجّلاً من اليوم السابق لا يُحتسب)، ويكلّف اليوم بدون إدخال هدر نقاطاً من مؤشر ضبط الهدر. راجع القسمين 9 و12." },
         { type: "subheader", text: "إذا كنت ترى أن الخصم خاطئ" },
@@ -27395,6 +27642,7 @@ routes.app_guide = function (u) {
         "<strong>Weekly schedule: by Friday noon</strong> for the week starting the next day. A <strong>large red banner</strong> appears from Wednesday and only goes away when the schedule is in. Still empty at Friday noon = <strong>½ day</strong>.",
         "<strong>Maadi cash deposit:</strong> every week, by Thursday. Reminder from Tuesday.",
         "<strong>Month end:</strong> count the stock at each open branch (missing count = ½ day), and on the last day deposit all the Maadi drawer cash and bank the petty cash.",
+        "<strong>Count must match:</strong> the app compares the month-end count with the expected stock. Any item off by more than 5% and more than 50 LE emails a warning to you and the owner, and costs <strong>½ day</strong> once the owner approves it. Log every purchase and waste entry as it happens.",
         "<strong>Maintenance and pest control:</strong> log it in the month it is due (Overheads &amp; Maintenance).",
         "<strong>FYI — your baristas:</strong> your red box also lists barista tasks that are <strong>not done yet</strong>. Follow up with the person named. A line disappears when they do the task.",
       ],
@@ -27403,6 +27651,7 @@ routes.app_guide = function (u) {
         "<strong>الجدول الأسبوعي: قبل الجمعة ١٢ ظهرًا</strong> للأسبوع الذي يبدأ اليوم التالي. يظهر <strong>تنبيه أحمر كبير</strong> من الأربعاء ولا يختفي إلا بإدخال الجدول. لو ظل فارغًا ظهر الجمعة = <strong>نصف يوم</strong>.",
         "<strong>إيداع نقدية المعادي:</strong> كل أسبوع قبل الخميس. التذكير من الثلاثاء.",
         "<strong>نهاية الشهر:</strong> جرد كل فرع مفتوح (جرد ناقص = نصف يوم)، وفي آخر يوم أودِع كل نقدية درج المعادي والعهدة.",
+        "<strong>تطابق الجرد:</strong> يقارن التطبيق جرد نهاية الشهر بالمتوقع. أي صنف مختلف بأكثر من 5% وبأكثر من 50 جنيه يرسل تحذيرًا لك وللمالك بالبريد، و<strong>نصف يوم</strong> بعد موافقة المالك. سجّل كل المشتريات والهدر أولاً بأول.",
         "<strong>الصيانة ومكافحة الحشرات:</strong> سجّلها في شهر استحقاقها (المصروفات والصيانة).",
         "<strong>للعلم — البريستا:</strong> مربعك الأحمر يعرض أيضًا مهام البريستا التي <strong>لم تُنجز بعد</strong>. تابع مع الشخص المذكور. يختفي السطر عندما ينفّذ المهمة.",
       ],
@@ -27818,6 +28067,7 @@ routes.app_guide = function (u) {
         "Type the <strong>actual quantity you counted</strong> for each item. Leave an item blank if you didn't count it — it keeps its expected stock (last count plus purchases, minus waste and sales).",
         "Tap <strong>Submit count</strong>. This becomes the new baseline: from this moment, stock for every item is recalculated as your count + purchases after − waste after, until the next count.",
         "Submitting a count immediately re-checks every item against its reorder threshold and fires new low-stock alerts if anything is short.",
+        "<strong>🔧 Tools</strong> (cups, pitchers, scales, grinders…) are listed last, smallest to biggest. Count how many are there; they never trigger low-stock alerts.",
         "Owners and head baristas can also add, edit, or deactivate inventory items directly from this screen.",
       ],
       ar_steps: [
@@ -27829,6 +28079,7 @@ routes.app_guide = function (u) {
         "اضغط <strong>إرسال الجرد</strong>. يصبح هذا هو الأساس الجديد: من الآن، يُحسب مخزون كل صنف كـ جردك + المشتريات بعده − الهدر بعده، حتى الجرد التالي.",
         "إرسال الجرد يعيد فوراً فحص كل صنف مقابل حد إعادة الطلب ويطلق تنبيهات نقص جديدة إن وُجدت.",
         "يمكن للملاك ورؤساء البريستا أيضاً إضافة أو تعديل أو تعطيل أصناف المخزون مباشرةً من هذه الشاشة.",
+        "<strong>🔧 الأدوات</strong> (الأكواب والبيتشر والموازين والمطاحن…) تظهر في آخر القائمة من الأصغر إلى الأكبر. اجرد العدد الموجود؛ لا تظهر لها تنبيهات نقص المخزون.",
       ],
     },
     {
