@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261231-554 -->
+<!-- CB_BUILD:20261231-860 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261231-554";
+  var BUILD = "20261231-860";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -1274,6 +1274,39 @@ function loadState(raw) {
 // A fixed past stamp means a migrated row can only win over rows that are even older.
 const _MIGRATION_STAMP = "2026-11-01T00:00:00.000Z";
 
+// ---- Supplier rules (Haïdi, 2026-12-31) --------------------------------------------------------
+// Brix supplies every sauce and syrup (chocolate sauces stay with Jet); anything else is highlighted to the owner.
+// Nothing is bought from El Sakr, and no Solo products at either branch.
+function cbBannedSupplier(text) {
+  const t = String(text || "");
+  if (/sakr|صقر/i.test(t)) return "El Sakr";
+  if (/(^|[^a-z])solo([^a-z]|$)|صولو/i.test(t)) return "Solo";
+  return "";
+}
+function cbIsBrixItem(it) {
+  if (!it || /^inv_tool_/.test(it.id || "") || it.category === "tools") return false;
+  if (/chocolate sauce/i.test(it.name || "")) return false;   // these come from Jet
+  return /sauce|syrup|sea ?salt ?vanilla|vanilla sea ?salt/i.test(it.name || "");
+}
+function cbIsBrix(name) { return /brix|بريكس/i.test(String(name || "")); }
+// One entry per supplier per item, no banned suppliers, sauces and syrups = Brix only. The lowest id
+// wins so every device keeps the same entry.
+function cbCleanSuppliers(map, items) {
+  const byId = new Map((items || []).map(i => [i.id, i]));
+  const out = {};
+  const ids = new Set([...Object.keys(map || {}), ...(items || []).filter(cbIsBrixItem).map(i => i.id)]);
+  for (const id of ids) {
+    const brix = cbIsBrixItem(byId.get(id)), seen = new Map();
+    for (const x of [...((map || {})[id] || [])].sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
+      if (!x || cbBannedSupplier(x.name) || (brix && !cbIsBrix(x.name))) continue;
+      const k = String(x.name || "").trim().toLowerCase() || "blank:" + x.id;
+      if (!seen.has(k)) seen.set(k, x);
+    }
+    if (brix && !seen.size) seen.set("brix", { id: "sup_brix_" + id, name: "Brix", contact: "01001192165", notes: "" });
+    out[id] = [...seen.values()];
+  }
+  return out;
+}
 function migrateState(s) {
   // Ensure users array exists (will be overwritten by staffDir.load() at runtime)
   s.users = s.users || [];
@@ -2133,6 +2166,7 @@ function migrateState(s) {
     if (ex && !((ex.last_edited_at || "") > TS)) Object.assign(ex, { cost_egp: 5.2, last_edited_at: TS });
     s._brix_bottles_v1 = true;
   }
+  s.suppliers = cbCleanSuppliers(s.suppliers, s.items);
 }
 // The actual JSON.stringify(state) + localStorage write, split out of saveState() so
 // it can be debounced (see below) instead of running on every single saveState() call.
@@ -3166,6 +3200,7 @@ async function _mergeChunkDoc(chunk, keys) {
     doc[k] = v;
   }
   _tieKeepsRemote = false;
+  if (doc.suppliers) doc.suppliers = cbCleanSuppliers(doc.suppliers, doc.items || state.items); // union must not bring old entries back
   return _sanitizeForFirestore(doc);
 }
 
@@ -6516,23 +6551,69 @@ const SUPPLIER_NAME_SEED = [
   { id: "sn_jet",        name: "Jet",           aliases: ["جيت", "شركة جيت", "شركة Jet"] },
   { id: "sn_ritual",     name: "Ritual",        aliases: ["Rituals", "ريتوال", "شركة ريتوال"] },
   { id: "sn_lamar",      name: "Lamar",         aliases: ["لمار", "شركة لمار", "لبن لمار"] },
-  { id: "sn_dina",       name: "Dina Farms",    aliases: ["مزارع دينا", "لبن مزارع دينا"] },
+  { id: "sn_dina",       name: "Dina Farms",    aliases: ["مزارع دينا", "لبن مزارع دينا", "Dina Farms (مزارع دينا)"] },
   { id: "sn_heim",       name: "Heim Foods",    aliases: ["هايم", "هايم فودز"] },
   { id: "sn_biovana",    name: "Puvana",        aliases: ["بوفانا", "شركة بوفانا", "مياه بوفانا", "بيوفانا", "شركة بيوفانا", "مياه بيوفانا"] },
   { id: "sn_juhayna",    name: "Juhayna",       aliases: ["جهينه", "لبن جهينه"] },
   { id: "sn_panda",      name: "Panda",         aliases: ["بنده", "ماركت بنده", "سوبر ماركت بنده"] },
   { id: "sn_gomla",      name: "Beit El Gomla", aliases: ["بيت الجمله", "سوبر ماركت بيت الجمله"] },
-  { id: "sn_sakr",       name: "El Sakr",       aliases: ["صقر", "شركة صقر"] },
   { id: "sn_uber",       name: "Uber",          aliases: ["اوبر"] },
   { id: "sn_abuauf",     name: "Abu Auf",       aliases: ["ابو عوف", "ابوعوف"] },
-  { id: "sn_solo",       name: "Solo",          aliases: ["صولو", "شركة صولو"] },
+  { id: "sn_brix",       name: "Brix",          aliases: ["بريكس"] },
+  { id: "sn_katzala",    name: "Katzala",       aliases: [] },
+  { id: "sn_bahnawi",    name: "Al-bahnawi",    aliases: [] },
+  { id: "sn_cuppack",    name: "Amr Cuppack",   aliases: [] },
+  { id: "sn_buttercup",  name: "Butter cup",    aliases: [] },
+  { id: "sn_hajarafa",   name: "Haj Arafa",     aliases: [] },
+  { id: "sn_matrix",     name: "Matrix soft Drink", aliases: ["ماتريكس", "Matrix"] },
+  { id: "sn_nestle",     name: "Nestle",        aliases: ["نسله", "Nestle Online", "Nestle Call center"] },
   { id: "sn_raya",       name: "Raya Market",   aliases: ["رايه ماركت", "سوبر ماركت رايه"] },
   { id: "sn_abdelmaboud",name: "Abdel Maboud",  aliases: ["عبدالمعبود", "بن عبدالمعبود"] },
 ];
+// The name directory. A supplier assigned to an item on the Supplier List is always part of it, so
+// the two lists cannot drift apart.
 function supplierDirectory() {
   const byId = new Map(SUPPLIER_NAME_SEED.map(x => [x.id, x]));
-  for (const x of (state.supplier_aliases || [])) { if (x.deleted) byId.delete(x.id); else byId.set(x.id, x); }
-  return [...byId.values()].sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  for (const x of (state.supplier_aliases || [])) byId.set(x.id, x);
+  const known = new Set();
+  const learn = (sp) => [sp.name, ...(sp.aliases || [])].forEach(n => known.add(_normTxt(n)));
+  byId.forEach(learn);
+  Object.values(state.suppliers || {}).forEach(list => (list || []).forEach(x => {
+    const name = String((x && x.name) || "").trim(), k = _normTxt(name);
+    if (!k || known.has(k)) return;
+    const sp = { id: "sn_auto_" + k, name, aliases: [] };
+    if (!byId.has(sp.id)) byId.set(sp.id, sp);
+    learn(sp);
+  }));
+  return [...byId.values()].filter(x => !x.deleted && !cbBannedSupplier(x.name)).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+}
+// Names suggested in every Supplier box: each supplier and its first other spelling.
+function supplierNames() {
+  return supplierDirectory().flatMap(sp => [sp.name, ...(sp.aliases || []).slice(0, 1)]);
+}
+// Items each directory supplier is assigned to on the Supplier List.
+function supplierItemNames(sp) {
+  const spellings = new Set([sp.name, ...(sp.aliases || [])].map(_normTxt));
+  return (state.items || []).filter(it => it.active !== false && ((state.suppliers || {})[it.id] || []).some(x => spellings.has(_normTxt(x.name)))).map(it => it.name);
+}
+// A sauce or syrup bought from anyone but Brix.
+function wrongSupplierLines(p) {
+  if (cbIsBrix(p.supplier)) return [];
+  return (p.lines || []).filter(l => l.inv_item_id && cbIsBrixItem((state.items || []).find(i => i.id === l.inv_item_id)));
+}
+function notBrixPurchases(days) {
+  const cutoff = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+  return (state.purchases || []).filter(p => !p.is_test && (p.date || "") >= cutoff && wrongSupplierLines(p).length)
+    .sort((a, b) => (b.date || "").localeCompare(a.date || ""));
+}
+function notBrixBadge(p) {
+  return wrongSupplierLines(p).length
+    ? el("span", { class: "pill", style: { background: "var(--bad)", color: "#fff", marginLeft: "6px" } }, T("⚠ Not Brix", "⚠ ليس من بريكس")) : null;
+}
+function blockBannedSupplier(text) {
+  const who = cbBannedSupplier(text);
+  if (who) alert(T(`⛔ NOT saved.\n\nWe do not buy from ${who}.`, `⛔ لم يتم الحفظ.\n\nلا نشتري من ${who}.`));
+  return !!who;
 }
 // Which directory supplier a typed name belongs to ("" = unknown). A spelling at the START of the
 // text wins ("اوبر توصيل من شركة ريتوال" is Uber, not Ritual); otherwise the longest one inside it
@@ -7808,6 +7889,14 @@ routes.home = function (u) {
   // ── Head barista: highly visible missing-items alert ──
   if (u.role === "head_barista") {
     try { wrap.appendChild(headBaristaMissingAlert(u)); } catch (e) { console.warn(e); }
+  }
+
+  if (u.role === "owner") {
+    const bad = notBrixPurchases(60).filter(notHiddenBranchRow);
+    if (bad.length) wrap.appendChild(el("div", { class: "card", style: { borderColor: "var(--bad)", marginBottom: "12px", cursor: "pointer" }, onClick: () => go("purchase_list") }, [
+      el("div", { style: { fontWeight: "700", color: "var(--bad)" } }, T(`⚠ Sauce / syrup not bought from Brix (last 60 days): ${bad.length}`, `⚠ صوص / سيرب لم يُشترَ من بريكس (آخر 60 يوماً): ${bad.length}`)),
+      ...bad.slice(0, 8).map(p => el("div", { class: "small" }, `${p.date} · ${p.branch} · ${wrongSupplierLines(p).map(l => l.item_name).join(", ")} · ${p.supplier || "—"} · ${p.by_name || ""}`)),
+    ]));
   }
 
   const tiles = el("div", { id: "home-grid", class: "grid c2" });
@@ -9356,6 +9445,18 @@ routes.snapshot_new = function (u) {
   let asOfTouched = false;
   const branchPicker = makeBranchPicker(u.branches, () => branch, b => { branch = b; draw(); refreshAsOfDefault(); });
   wrap.appendChild(branchPicker);
+  // Under each branch: stock and tools are counted on their own sub-tabs. Typed values are kept on
+  // both, and one "Submit count" saves them together.
+  let section = "stock";
+  const sectionTabs = el("div", { class: "tabs" });
+  function drawSectionTabs() {
+    sectionTabs.innerHTML = "";
+    [["stock", T("☕ Stock","☕ المخزون")], ["tools", T("🔧 Tools","🔧 الأدوات")]].forEach(([key, label]) =>
+      sectionTabs.appendChild(el("div", { class: "tab" + (key === section ? " on" : ""),
+        onClick: () => { section = key; drawSectionTabs(); draw(); } }, label)));
+  }
+  drawSectionTabs();
+  wrap.appendChild(sectionTabs);
 
   const asOfInput = el("input", { type:"date", value: asOf });
   asOfInput.addEventListener("input", () => { asOf = asOfInput.value; asOfTouched = true; });
@@ -9446,15 +9547,11 @@ routes.snapshot_new = function (u) {
       : "";
     const q = search.value.trim().toLowerCase();
     const shown = state.items.filter(i => i.active && (q==="" || cbMatch(i.name, q)));
-    // Tools come last, smallest → biggest (size_rank; tools added by hand go to the end).
-    const items = [...shown.filter(i => !isTool(i)),
-      ...shown.filter(isTool).sort((a, b) => (a.size_rank || 1e9) - (b.size_rank || 1e9) || a.name.localeCompare(b.name))];
-    let toolsHead = false;
+    // Tools are listed smallest → biggest (size_rank; tools added by hand go to the end).
+    const items = section === "tools"
+      ? shown.filter(isTool).sort((a, b) => (a.size_rank || 1e9) - (b.size_rank || 1e9) || a.name.localeCompare(b.name))
+      : shown.filter(i => !isTool(i));
     for (const it of items) {
-      if (isTool(it) && !toolsHead) {
-        toolsHead = true;
-        list.appendChild(el("h2", { style: { margin: "14px 0 0" } }, T("🔧 Tools — small to big","🔧 الأدوات — من الصغير إلى الكبير")));
-      }
       const pre = stock[it.id] || 0;
       // Blank placeholder so barista can clearly see what they type (not the prefill).
       const inp = inputs[it.id] || el("input", {
@@ -10148,7 +10245,8 @@ function supplierNamesCard(u) {
         "مورد واحد بكل طرق كتابته. أي مشتريات بأي من هذه الأسماء تُعتبر نفس المورد عند فحص التكرار.")));
     for (const sp of supplierDirectory()) {
       const row = el("div", { class: "kv", style: { alignItems: "center" } }, [
-        el("div", { class: "k" }, [el("div", {}, sp.name), el("div", { class: "muted small" }, (sp.aliases || []).join(" · ") || "—")]),
+        el("div", { class: "k" }, [el("div", {}, sp.name), el("div", { class: "muted small" }, (sp.aliases || []).join(" · ") || "—"),
+          el("div", { class: "muted small" }, "📦 " + (supplierItemNames(sp).join(" · ") || T("no items assigned","لا توجد أصناف")))]),
       ]);
       if (canEdit) row.appendChild(el("button", { class: "btn ghost", style: { width: "auto" }, onClick: () => edit(sp) }, "✎"));
       if (u.role === "owner") row.appendChild(el("button", { class: "btn ghost", style: { width: "auto", color: "var(--bad)" }, onClick: () => {
@@ -10583,8 +10681,8 @@ const INV_PRICE_REF = { asof: "2026-11-18T12:00:00Z", items: {
   "ING-FULL-CREAM-MILK": { c: 0.055, s: "Dina Farms" },
   "ING-OAT-MILK": { c: 0.18, s: "QUANTA" }, "ING-COCONUT-MILK": { c: 0.18, s: "QUANTA" }, "ING-ALOMD-MILK": { c: 0.18, s: "QUANTA" },
   "ING-CONDENSED-MILK": { c: 0.185, s: "JET" }, "ING-CHOCOLATE-SAUCE": { c: 0.2166, s: "JET" },
-  "ING-WHITE-CHOCOLATE-SAUCE": { c: 0.2, s: "JET" }, "ING-SALTED-CARAMEL-SAUCE": { c: 0.25, s: "Brix" }, "ING-CARAMEL-SAUCE": { s: "JET" },
-  "ING-HAZELNUT-SYRUP": { c: 0.4218, s: "Brix" }, "ING-VANILLA-SYRUP": { c: 0.37, s: "BRIX" }, "ING-SEASALT-VANILLA": { c: 0.26, s: "Brix" },
+  "ING-WHITE-CHOCOLATE-SAUCE": { c: 0.2, s: "JET" }, "ING-SALTED-CARAMEL-SAUCE": { c: 0.25, s: "Brix" }, "ING-CARAMEL-SAUCE": { s: "Brix" },
+  "ING-HAZELNUT-SYRUP": { c: 0.4218, s: "Brix" }, "ING-VANILLA-SYRUP": { c: 0.37, s: "Brix" }, "ING-SEASALT-VANILLA": { c: 0.26, s: "Brix" },
   "ING-MATCHA": { c: 3.876, s: "Dr Baby", f: true },   // 3,400 LE/kg before 14% tax = 3,876 after
   "ING-HONEY": { c: 0.171, s: "The Farms" }, "ING-HASKAP-BERRIES": { c: 0.9, s: "Haskap" },
   "ING-VANILLA-POWDER": { c: 0.36366, s: "QUANTA" }, "ING-COFFEE-POWDER": { c: 0.36366, s: "QUANTA" }, "ING-CHOCOLATE-POWDER": { c: 0.323, s: "QUANTA" },
@@ -10593,8 +10691,8 @@ const INV_PRICE_REF = { asof: "2026-11-18T12:00:00Z", items: {
   "ING-CARDAMOM": { s: "Haj Arafa" }, "ING-CLOVES": { s: "Haj Arafa" }, "ING-GINGER": { s: "vegetable shop" },
   "ING-WHITE-SUGAR": { c: 0.03249 }, "ING-MARSHMALLOW": { c: 1.938, s: "Talabat Market" }, "ING-ICE-CREAM": { c: 30 },
   "ING-TEA": { c: 1.881, s: "JET" },
-  "ING-PEACH-PUREE": { c: 0.456, s: "El sakr" }, "ING-PEACH-SYRUP": { c: 0.342, s: "El sakr" }, "ING-GREEN-APPLE-PUREE": { c: 0.456, s: "El sakr" },
-  "ING-MANGO-PUREE": { c: 0.456, s: "El sakr" }, "ING-PASSION-PUREE": { c: 0.342, s: "JET" },
+  "ING-PEACH-PUREE": { c: 0.456 }, "ING-PEACH-SYRUP": { c: 0.342, s: "Brix" }, "ING-GREEN-APPLE-PUREE": { c: 0.456 },
+  "ING-MANGO-PUREE": { c: 0.456 }, "ING-PASSION-PUREE": { c: 0.342, s: "JET" },
   "ING-LEMON": { c: 1, s: "vegetable shop" },
   "sk-0166": { c: 100, s: "Haj Arafa" }, "sk-0196": { c: 4.5, s: "Puvana" }, "sk-0067": { c: 12, s: "Matrix" }, "sk-0231": { c: 15, s: "Nestle online" },
   "ING-BROWN-SUGAR-PACKETS": { s: "JET" }, "ING-WHITE-SUGAR-PACKETS": { s: "JET" }, "ING-STIRRER": { s: "JET" }, "ING-STRAW": { s: "JET" },
@@ -10668,6 +10766,7 @@ function invPriceMap() {
     if (rf && rf.f && rf.c > 0 && !fromRef && !manualNewer && pack > 0)   // newer purchase: compare it with the price Haïdi stated, not the old wrong history
       prev = { cost: rf.c, price: Math.round(rf.c * pack * 100) / 100, date: INV_PRICE_REF.asof.slice(0, 10) };
     if (rf && rf.s) supplier = rf.s;
+    if (cbBannedSupplier(supplier) || (cbIsBrixItem(it) && !cbIsBrix(supplier))) supplier = "";
     if (!supplier) supplier = ((state.suppliers || {})[it.id] || []).map(x => x.name).filter(Boolean)[0] || "";
     const cost = price > 0 && pack > 0 ? price / pack : 0;
     // Unit label + pack size set on this page (✏️) are the source of truth: purchases in any other pack are converted
@@ -10751,7 +10850,7 @@ routes.inventory_prices = function (u) {
         { key: "unit_label", label: T("Bought as (bottle, pack, carton…)","يُشترى كـ (زجاجة، عبوة، كرتونة…)"), type: "text", value: info.label || "" },
         { key: "pack_size",  label: T(`Pack size (${it.unit || "units"} per pack)`,`حجم العبوة (${it.unit || "وحدة"} لكل عبوة)`), type: "number", value: info.pack || "" },
         { key: "unit_price", label: T("Price per pack (LE)","سعر العبوة (ج.م)"), type: "number", value: info.price || "" },
-        { key: "supplier",   label: T("Supplier","المورد"), type: "text", value: info.supplier || "" },
+        { key: "supplier",   label: T("Supplier","المورد"), type: "text", value: info.supplier || "", suggestions: supplierNames() },
       ],
       onSubmit: (v) => {
         const np = Number(v.unit_price) || 0, pk = Number(v.pack_size) || 0;
@@ -11174,7 +11273,7 @@ routes.purchase_new = function (u) {
     // Suggest the directory names so the same supplier is typed the same way every time.
     sInput.setAttribute("list", "cb_supplier_names");
     form.appendChild(el("datalist", { id: "cb_supplier_names" },
-      supplierDirectory().flatMap(sp => [sp.name, ...(sp.aliases || []).slice(0, 1)]).map(n => el("option", { value: n }))));
+      supplierNames().map(n => el("option", { value: n }))));
     sInput.addEventListener("change", () => {   // supplier decides substitute vs default pack: re-apply to lines still on the default pack
       let moved = false;
       for (const l of lines) {
@@ -11184,7 +11283,7 @@ routes.purchase_new = function (u) {
         if (sub && ip && Number(l.pack_size) === Number(ip.pack)) { l.pack_size = sub.subPack; l._subPack = true; moved = true; }
         else if (!sub && l._subPack && ip && Number(l.pack_size) === 1000) { l.pack_size = Number(ip.pack) || l.pack_size; l._subPack = false; moved = true; }
       }
-      if (moved) draw();
+      if (moved || lines.some(l => cbIsBrixItem((state.items || []).find(i => i.id === l.inv_item_id)))) draw();
     });
     form.appendChild(sInput);
 
@@ -11239,7 +11338,8 @@ routes.purchase_new = function (u) {
         card.appendChild(el("label", {}, T("Item (inventory)","الصنف (مخزون)")));
         // Type to find the item instead of scrolling the whole list: the box filters the dropdown,
         // a single match is picked straight away, Enter picks the first match.
-        const activeItems = state.items.filter(i => i.active).slice()
+        // Tools are counted on Inventory Count only, never picked on a purchase (an old line that already has one keeps it).
+        const activeItems = state.items.filter(i => i.active && (!isTool(i) || i.id === ln.inv_item_id))
           .sort((a, b) => String(a.name).localeCompare(String(b.name)));
         const itemSearch = el("input", { type: "search",
           placeholder: T("🔍 Type to find the item (milk, cookies, cups…)","🔍 اكتب اسم الصنف (حليب، كوكيز، أكواب…)"),
@@ -11285,6 +11385,8 @@ routes.purchase_new = function (u) {
 
         const it = state.items.find(i => i.id === ln.inv_item_id);
         const invUnit = it ? it.unit : "";
+        if (cbIsBrixItem(it) && supplier.trim() && !cbIsBrix(supplier)) card.appendChild(el("div", { class: "banner-arch", style: { marginTop: "8px", background: "var(--bad)", color: "#fff" } },
+          T(`⚠ ${it.name} must come from Brix, not ${supplier}.`, `⚠ ${it.name} يجب أن يأتي من بريكس وليس ${supplier}.`)));
 
         // Conversion box — explain and capture purchase unit + pack size
         if (it) {
@@ -11450,6 +11552,10 @@ routes.purchase_new = function (u) {
       return toast(T("Both-branches purchases can only have 'Other' (shared-cost) lines.","مشتريات الفرعين معاً تقبل بنود 'أخرى' (تكلفة مشتركة) فقط."), "error");
     }
     // Mandatory inventory item: every purchase (except shared both-branches costs) must pick the item from the dropdown.
+    if (blockBannedSupplier([supplier, ...lines.map(l => `${l.note || ""} ${l.description || ""}`)].join(" | "))) return;
+    const notBrix = wrongSupplierLines({ supplier, lines: lines.filter(l => l.kind === "inventory") });
+    if (notBrix.length && !confirm(T(`⚠ ${notBrix.map(l => state.items.find(i => i.id === l.inv_item_id).name).join(", ")} should be bought from Brix, not ${supplier}.\n\nSave anyway? It will be highlighted to the owner.`,
+      `⚠ يجب شراء ${notBrix.map(l => state.items.find(i => i.id === l.inv_item_id).name).join("، ")} من بريكس وليس ${supplier}.\n\nحفظ على أي حال؟ سيظهر للمالك.`))) return;
     if (!costOnly() && (!lines.some(l => l.kind === "inventory") || lines.some(l => l.kind === "inventory" && !l.inv_item_id))) {
       return showSelectItemWarning();
     }
@@ -11752,7 +11858,7 @@ routes.purchase_list = function (u) {
   for (const p of rows) {
     const rowChildren = [
       el("div", { class: "grow", onClick: () => showPurchase(p) }, [
-        el("div", { class: "title" }, [`${p.supplier} — ${money(p.total)}`, p.is_test ? testBadge() : null,
+        el("div", { class: "title" }, [`${p.supplier} — ${money(p.total)}`, p.is_test ? testBadge() : null, notBrixBadge(p),
           p.no_receipt ? el("span", { class: "pill", style: { background: "var(--warn)", color: "#fff", marginLeft: "6px" } }, T("No receipt","بدون فاتورة")) : null,
           p.split_group ? el("span", { class: "pill", style: { background: "var(--accent)", color: "#fff", marginLeft: "6px" } }, T(`Shared · ${p.split_pct}%`, `مشتركة · ${p.split_pct}%`)) : null]),
         el("div", { class: "sub" }, T(
@@ -11775,13 +11881,14 @@ routes.purchase_list = function (u) {
           openPrompt({
             title: T("Edit purchase","تعديل المشترى"),
             fields: [
-              { key: "supplier", label: "Supplier", type: "text", value: p.supplier || "" },
+              { key: "supplier", label: "Supplier", type: "text", value: p.supplier || "", suggestions: supplierNames() },
               { key: "branch",   label: "Branch", type: "text", value: p.branch || "" },
               { key: "date",     label: "Date", type: "date", value: p.date || (p.at||"").slice(0,10) },
               { key: "note",     label: "Note", type: "text", value: p.note || "" },
               { key: "paid_by",  label: T("Paid by","طريقة الدفع"), type: "select", value: p.paid_by || "petty_cash", options: PURCHASE_PAID_BY_OPTS() },
             ],
             onSubmit: (vals) => {
+              if (vals.supplier !== p.supplier && blockBannedSupplier(vals.supplier)) return;
               if (vals.paid_by && !changePurchasePaidBy(p, vals.paid_by)) return;
               p.supplier = vals.supplier || p.supplier;
               p.branch = vals.branch || p.branch;
@@ -12233,7 +12340,7 @@ async function showPurchase(p) {
     : el("img", { src: a.src, class: "thumb", title: T("Tap to view full size","اضغط للعرض بالحجم الكامل"), onClick: () => openImageViewer(a.src),
         style: { width: "100%", height: "auto", maxHeight: "420px", objectFit: "contain", marginBottom: "8px", cursor: "zoom-in" } }));
   openSheet(el("div", {}, [
-    el("h2", {}, T(`Purchase — ${p.supplier}`, `مشترى — ${p.supplier}`)),
+    el("h2", {}, [T(`Purchase — ${p.supplier}`, `مشترى — ${p.supplier}`), notBrixBadge(p)]),
     el("div", { class: "muted" }, `${p.branch} · ${p.date} · ${p.paid_by} · ${money(p.total)}`),
     p.split_group ? el("div", { class: "card", style: { borderColor: "var(--accent)", marginTop: "6px" } },
       T(`🔀 ${p.branch} ${p.split_pct}% share of a cost split across both branches (with ${p.split_with}). Same supplier & receipt; the other branch's share is a separate purchase.`,
@@ -17270,7 +17377,7 @@ routes.equipment_register = function (u) {
       { key: "in_pnl",           label: "Deduct from P&L? (spread monthly over useful life)", type: "select",
         options: [{ label: "Yes — spread monthly in the P&L", value: "yes" }, { label: "No — register only", value: "no" }],
         value: isEdit ? (e.in_pnl === true ? "yes" : "no") : "yes" },
-      { key: "supplier",         label: "Supplier (optional)", type: "text", value: e.supplier || "" },
+      { key: "supplier",         label: "Supplier (optional)", type: "text", value: e.supplier || "", suggestions: supplierNames() },
       { key: "model_serial",     label: "Model / serial no. (optional)", type: "text", value: e.model_serial || "" },
       { key: "useful_life_years",label: "Useful life in years (blank = category default)", type: "number", value: e.useful_life_years != null ? e.useful_life_years : "" },
       { key: "status",           label: "Status", type: "select", options: ASSET_STATUS, value: e.status || "in_use" },
@@ -17688,7 +17795,7 @@ routes.bank = function (u) {
 // SALES IMPORT
 // ==============================================================
 // ---- Counterpoint → the same rows the three CSV uploads create (sales / order_items / orders) ----
-// Counterpoint sale lines carry unitPrice ex-VAT and addons (priceDelta); the sale carries total, delivery,
+// Counterpoint sale lines carry unitPrice ex-VAT (add-ons included; addons[].priceDelta is the breakdown); the sale carries total, delivery,
 // discount name, refunds and cashierName. Everything is re-derived to the VAT-inclusive figures the uploads use.
 const _cairoDate = (iso) => new Intl.DateTimeFormat("en-CA", { timeZone: "Africa/Cairo", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(iso));
 // First real Counterpoint trading day per branch. Earlier Counterpoint sales are tests; the days before are Foodics.
@@ -17738,7 +17845,7 @@ async function cpBuildMonth(branch, month) {
     if (keep < 1) st.partialRefunds++;
     const ls = s.lines.map(l => {
       const qty = num(l.quantity ?? l.qty ?? 1);
-      const unitEx = num(l.unitPrice) + (l.addons || []).reduce((a, x) => a + num(x.priceDelta), 0);
+      const unitEx = num(l.unitPrice);   // already includes the add-ons' priceDelta — adding it again showed up as a fake discount
       const sku = l.sku || "", name = l.name || sku;
       const category = catBySku[sku] || menuCat[sku] || menuCat["n:" + _cpNrm(name)] || "";
       return { qty, unitEx, sku, name, category, gross: unitEx * qty * VAT_RATE };
@@ -27531,6 +27638,11 @@ function openPrompt({ title, fields, onSubmit, extraButtons }) {
       i.addEventListener("input", () => vals[f.key] = i.value);
       fieldEls[f.key] = i;
       body.appendChild(i);
+      if (f.suggestions) {
+        const listId = "cb_dl_" + f.key;
+        i.setAttribute("list", listId);
+        body.appendChild(el("datalist", { id: listId }, f.suggestions.map(n => el("option", { value: n }))));
+      }
     }
   }
   const actions = el("div", { class: "sticky-actions" });
@@ -28068,7 +28180,7 @@ routes.app_guide = function (u) {
         "Type the <strong>actual quantity you counted</strong> for each item. Leave an item blank if you didn't count it — it keeps its expected stock (last count plus purchases, minus waste and sales).",
         "Tap <strong>Submit count</strong>. This becomes the new baseline: from this moment, stock for every item is recalculated as your count + purchases after − waste after, until the next count.",
         "Submitting a count immediately re-checks every item against its reorder threshold and fires new low-stock alerts if anything is short.",
-        "<strong>🔧 Tools</strong> (cups, pitchers, scales, grinders…) are listed last, smallest to biggest. Count how many are there; they never trigger low-stock alerts.",
+        "Under each branch there are two tabs: <strong>☕ Stock</strong> and <strong>🔧 Tools</strong> (cups, pitchers, scales, grinders…, listed smallest to biggest). Count how many tools are there; one Submit saves both tabs. Tools never trigger low-stock alerts and do not appear in the Record Purchase item list.",
         "Owners and head baristas can also add, edit, or deactivate inventory items directly from this screen.",
       ],
       ar_steps: [
@@ -28080,7 +28192,7 @@ routes.app_guide = function (u) {
         "اضغط <strong>إرسال الجرد</strong>. يصبح هذا هو الأساس الجديد: من الآن، يُحسب مخزون كل صنف كـ جردك + المشتريات بعده − الهدر بعده، حتى الجرد التالي.",
         "إرسال الجرد يعيد فوراً فحص كل صنف مقابل حد إعادة الطلب ويطلق تنبيهات نقص جديدة إن وُجدت.",
         "يمكن للملاك ورؤساء البريستا أيضاً إضافة أو تعديل أو تعطيل أصناف المخزون مباشرةً من هذه الشاشة.",
-        "<strong>🔧 الأدوات</strong> (الأكواب والبيتشر والموازين والمطاحن…) تظهر في آخر القائمة من الأصغر إلى الأكبر. اجرد العدد الموجود؛ لا تظهر لها تنبيهات نقص المخزون.",
+        "تحت كل فرع تبويبان: <strong>☕ المخزون</strong> و<strong>🔧 الأدوات</strong> (الأكواب والبيتشر والموازين والمطاحن…، من الأصغر إلى الأكبر). اجرد العدد الموجود من الأدوات؛ زر الإرسال يحفظ التبويبين معاً. لا تظهر للأدوات تنبيهات نقص المخزون ولا تظهر في قائمة الأصناف عند تسجيل المشتريات.",
       ],
     },
     {
@@ -28110,7 +28222,7 @@ routes.app_guide = function (u) {
       ar_title: "تسجيل مشترى",
       en_steps: [
         "Tap <strong>Record Purchase</strong> whenever a delivery arrives.",
-        "Select <strong>branch</strong>, <strong>supplier</strong>, and how it was <strong>paid</strong>: Petty Cash, Owner's Bank, Credit Card, or Unpaid/Credit.",
+        "Select <strong>branch</strong>, <strong>supplier</strong>, and how it was <strong>paid</strong>: Petty Cash, Owner's Bank, Credit Card, or Unpaid/Credit. The supplier box suggests every name on the Supplier List. <strong>Sauces and syrups come from Brix only</strong> (chocolate sauces come from Jet): anyone else is flagged to the owner. Purchases from El Sakr, and Solo products, cannot be saved.",
         "<strong>Pick the item from the dropdown — mandatory.</strong> Type part of the name in the 🔍 box above the list to filter it instead of scrolling (one match is picked automatically, Enter picks the first). Saving is blocked (with a big warning) until every inventory line has an item selected. Bought different coffee types in one purchase? Make a <strong>separate purchase item for each coffee type</strong> and upload the same receipt each time. Item not in the dropdown? Report it to the owner — don't record it another way.",
         "Add each item bought: purchase unit (e.g. bottle, carton), pack size (how many inventory units are in one purchase unit — e.g. 850 ml per bottle), quantity, and unit price. The app converts this automatically into inventory units and cost per unit, and remembers your last conversion for that item next time.",
         "For non-inventory costs (delivery fee, packaging, card charges) add an <strong>Other</strong> line with just a cost — it won't touch stock.",
@@ -28123,7 +28235,7 @@ routes.app_guide = function (u) {
       ],
       ar_steps: [
         "اضغط على <strong>تسجيل مشترى</strong> عند وصول أي توريد.",
-        "اختر <strong>الفرع</strong> و<strong>المورد</strong> وطريقة <strong>الدفع</strong>: نثرية، بنك المالك، بطاقة ائتمان، أو آجل/دون دفع.",
+        "اختر <strong>الفرع</strong> و<strong>المورد</strong> وطريقة <strong>الدفع</strong>: نثرية، بنك المالك، بطاقة ائتمان، أو آجل/دون دفع. خانة المورد تقترح كل الأسماء الموجودة في قائمة الموردين. <strong>الصوصات والسيرب من بريكس فقط</strong> (صوص الشوكولاتة من جيت)، وأي مورد آخر يظهر للمالك. لا يمكن حفظ مشتريات من الصقر أو منتجات صولو.",
         "<strong>اختر الصنف من القائمة المنسدلة — إلزامي.</strong> اكتب جزءاً من الاسم في خانة البحث 🔍 فوق القائمة بدل التمرير (النتيجة الوحيدة تُختار تلقائياً، وEnter يختار الأولى). يُمنع الحفظ (مع تحذير كبير) حتى يُختار صنف لكل بند مخزون. اشتريت أنواعاً مختلفة من القهوة في عملية شراء واحدة؟ سجّل <strong>بنداً منفصلاً لكل نوع قهوة</strong> وارفع نفس الفاتورة في كل مرة. الصنف غير موجود؟ أبلغ المالك — لا تسجله بطريقة أخرى.",
         "أضف كل صنف تم شراؤه: وحدة الشراء (مثل زجاجة، كرتونة)، حجم العبوة (كم وحدة مخزون في وحدة الشراء الواحدة — مثلاً 850 مل لكل زجاجة)، الكمية، وسعر الوحدة. يحوّل التطبيق هذا تلقائياً إلى وحدات المخزون وتكلفة الوحدة، ويتذكر آخر تحويل استخدمته لهذا الصنف.",
         "للتكاليف غير المخزونية (نقل، تغليف، رسوم بطاقة) أضف بنداً <strong>أخرى</strong> بتكلفة فقط — لن يؤثر على المخزون.",
