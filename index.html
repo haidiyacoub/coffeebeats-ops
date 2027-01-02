@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20270102-849 -->
+<!-- CB_BUILD:20270102-870 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -374,7 +374,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20270102-849";
+  var BUILD = "20270102-870";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -6923,11 +6923,12 @@ function T(en, ar) { return uiLang === "ar" ? ar : en; }
 const TEST_MODE_KEY = "cb_test_mode";
 let testMode = false;
 try { testMode = localStorage.getItem(TEST_MODE_KEY) === "1"; } catch(e) {}
-// Test Mode is owner-only (per Haïdi, Sep 2026). Even if a non-owner device still has
-// the old localStorage flag set, it has no effect — their entries always count as real.
+// Test Mode is for the owner (Haïdi, Sep 2026) and the operations manager (2027-01-02). Even if
+// another account's device still has the localStorage flag set, it has no effect.
+function canUseTestMode(u) { return !!u && (u.role === "owner" || u.role === "manager"); }
 function isTestMode() {
   if (!testMode) return false;
-  try { const u = currentUser(); return !!(u && u.role === "owner"); } catch(e) { return false; }
+  try { return canUseTestMode(currentUser()); } catch(e) { return false; }
 }
 function setTestMode(on) {
   testMode = !!on;
@@ -7063,7 +7064,7 @@ function topbar(u) {
       title: "Switch language / تبديل اللغة",
     }, uiLang === "ar" ? "EN 🇬🇧" : "AR 🇪🇬"));
   }
-  if (u.role === "owner") {
+  if (canUseTestMode(u)) {
     children.push(el("button", {
       class: "chip",
       style: testMode
@@ -7077,7 +7078,7 @@ function topbar(u) {
   children.push(el("span", { class: "chip" }, roleLabel));
   children.push(el("button", { class: "chip", onClick: () => { if (confirm("Sign out?")) auth.signOut(); } }, "Logout"));
   const t = el("div", { class: "topbar" }, children);
-  if (u.role === "owner" && testMode) {
+  if (canUseTestMode(u) && testMode) {
     t.style.flexWrap = "wrap";
     t.appendChild(el("div", {
       style: {
@@ -28537,14 +28538,16 @@ routes.app_guide = function (u) {
       en_title: "Test Mode",
       ar_title: "وضع التجربة",
       en_steps: [
-        "<strong>Owner-only</strong> switch in the top bar (🧪 Test Mode). Staff accounts no longer see it — their entries always count as real.",
-        "Turn it on before practicing with the app — demoing a screen or training a new hire — so nothing the owner enters counts as real.",
+        "Switch in the top bar (🧪 Test Mode), for the <strong>owner and the Operations Manager</strong>. Other staff don't see it — their entries always count as real.",
+        "Inventory counts, penalties, leave and the weekly schedule are <strong>always real</strong>, even with Test Mode on.",
+        "Turn it on before practicing with the app — demoing a screen or training a new hire — so practice entries don't count as real.",
         "While it's on, new Waste, Shift Close, Purchase, Cleaning Log, and Sign-In entries are tagged <strong>TEST</strong> and excluded from stock calculations, KPI scores, dashboards, and CSV exports — but they still show up (with a yellow TEST badge) in their own lists.",
         "It's <strong>per-device and doesn't sync</strong>. A topbar banner shows while it's on — turn it off before logging real entries.",
       ],
       ar_steps: [
-        "مفتاح <strong>للمالك فقط</strong> في الشريط العلوي (🧪 وضع التجربة). لم يعد يظهر لحسابات الموظفين — إدخالاتهم تُحتسب دائماً كبيانات حقيقية.",
-        "فعّله قبل التدريب على التطبيق — لعرض شاشة أو تدريب موظف جديد — حتى لا يُحتسب أي شيء يدخله المالك كبيانات حقيقية.",
+        "مفتاح في الشريط العلوي (🧪 وضع التجربة) <strong>للمالك ومدير التشغيل</strong>. باقي الفريق لا يراه — إدخالاتهم تُحتسب دائماً كبيانات حقيقية.",
+        "الجرد والخصومات والإجازات والجدول الأسبوعي <strong>دائماً حقيقية</strong> حتى ووضع التجربة مفعّل.",
+        "فعّله قبل التدريب على التطبيق — لعرض شاشة أو تدريب موظف جديد — حتى لا تُحتسب إدخالات التدريب كبيانات حقيقية.",
         "أثناء التفعيل، تُعلَّم إدخالات الهدر وإغلاق الشيفت والمشتريات وسجل النظافة والحضور الجديدة بعلامة <strong>TEST</strong> وتُستبعد من حسابات المخزون وتقييم الأداء ولوحات التقارير وتصدير CSV — لكنها تظل ظاهرة (بشارة صفراء TEST) في قوائمها الخاصة.",
         "الوضع <strong>خاص بكل جهاز ولا يُزامَن</strong>. يظهر شريط تنبيه علوي أثناء تفعيله — أطفئه قبل تسجيل أي إدخال حقيقي.",
       ],
@@ -28705,7 +28708,7 @@ routes.app_guide = function (u) {
       screens: ["Signing In", "Record Waste", "Cleaning Log", "Restock Alerts & Supplier Orders", "Shift Close", "Weekly Schedule", "Barista Handbook",
         "Inventory Count (Stock Take)", "Record Purchase", "Event Stock Usage", "Petty Cash", "Maadi Deposits", "Penalties",
         "Training Quiz Dashboard", "Request Leave", "KPI Scorecard", "My HR", "My ID", "Notifications & Alerts", "Suggestions & Complaints", "Leaderboard",
-        "Key Rules — Must Follow"],
+        "Test Mode", "Key Rules — Must Follow"],
     },
     helper: {
       en: { who: "You are a Helper (OX support).", intro: "A light account: sign in, read the handbook, check notifications, send a suggestion." },
