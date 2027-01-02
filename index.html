@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20261231-860 -->
+<!-- CB_BUILD:20270102-834 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20261231-860";
+  var BUILD = "20270102-834";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -5246,7 +5246,7 @@ function scanMonthEndCashClose() {
 // ── Month-end count check (Haïdi, 2026-12-31) ────────────────────────────────
 // The month-end count is compared with the expected stock (previous count + purchases − waste − sales).
 // An item is a mismatch when it is off by more than 5% AND more than 50 LE at cost. A mismatch warns the
-// head barista (or store manager) and the owner (email: countMismatchAlert in functions/), and costs the
+// head barista (or operations manager) and the owner (email: countMismatchAlert in functions/), and costs the
 // responsible person half a day — once per month-end, applied only when the owner approves it.
 const COUNT_CHECK_FROM = "2026-12-31";
 const COUNT_CHECK_PCT = 0.05, COUNT_CHECK_LE = 50;
@@ -5357,7 +5357,7 @@ function decideCountCheck(rec, approve, u) {
     stampIt("dismissed"); saveState(); render(); return;
   }
   const person = (state.users || []).find(x => x.id === rec.user_id);
-  if (!person) return toast("No head barista or store manager to penalise", "error");
+  if (!person) return toast("No head barista or operations manager to penalise", "error");
   const pid = `pen_cc_${rec.month}_${person.id}`;   // one per month-end, however many branches are off
   const already = (state.penalties || []).some(p => p.id === pid);
   const salary = getSalaryForMonth(person.id, rec.month);
@@ -7079,11 +7079,20 @@ const ROLE_ACCESS = {
   // Per Haïdi: barista = only waste log, weekly schedule (read), barista handbook, shift close, sign-in stamp, cleaning log, leave requests
   barista: ["home","my_id","waste_new","waste_list","roster","handbook","shift_close_new","cleaning_log_new","leave_new","leave_list","my_scorecard","my_jd","my_hr","leaderboard","notifications","suggestions",
             "my_training","training_quiz_take","app_guide"],
-  // Zawya-only support roles — minimal access: home screen + own profile
-  manager: ["home","my_id","users","roster","leave_new","leave_list","my_hr","handbook","notifications","suggestions","app_guide"],
+  // "manager" is shown as Operations Manager (Haïdi, 2027-01-02, Hazem's offer). Supplier prices, drink
+  // costs, profit, salaries and the bank stay closed until the owner allows them in Access rights.
+  manager: ["home","my_id","users","shifts","snapshot_new","waste_new","waste_list","purchase_new","purchase_list",
+            "petty_cash","penalties","maadi_deposits","maadi_cash","roster","overhead_log_new","event_consumption",
+            "shift_close_new","shift_close_list","cleaning_log_new","cleaning_log_list","leave_new","leave_list",
+            "scorecard","reorder_action_list","handbook","my_hr","leaderboard","notifications","suggestions",
+            "training_dashboard","training_study_report","my_training","training_quiz_take","app_guide"],
+  // Minimal support role: home screen + own profile
   helper:  ["home","my_id","users","roster","handbook","notifications","suggestions","app_guide"],
 
 };
+// Head barista and operations manager run the branches: same day-to-day entry and approval rights.
+// (Staff lists for payroll, penalties and KPI still mean role barista / head_barista only.)
+function isLead(u) { return !!u && (u.role === "head_barista" || u.role === "manager"); }
 function canAccess(routeName, u) {
   if (!u) return false;
   if (routeName === "login" || routeName === "home") return true;
@@ -7130,7 +7139,7 @@ function render() {
   if (["owner", "head_barista"].includes(u.role)) startNoStampCheck();
   else stopNoStampCheck();
   // Counterpoint is the source of truth for recipes / cost / price: pull it once per session
-  if (["owner", "accountant", "head_barista"].includes(u.role) && !_cp.catalogStarted) {
+  if (["owner", "accountant", "head_barista", "manager"].includes(u.role) && !_cp.catalogStarted) {
     _cp.catalogStarted = true;
     loadCpCatalog(true).then(changed => { if (changed) { saveState(); renderBg(); } });
   }
@@ -7141,10 +7150,10 @@ function render() {
     route = { name: "home", params: {} };
   }
   root.appendChild(topbar(u));
-  const isRtl = (u.role === "barista" || u.role === "head_barista") && uiLang === "ar";
+  const isRtl = (u.role === "barista" || isLead(u)) && uiLang === "ar";
   const main = el("main", { style: isRtl ? { direction: "rtl" } : {} });
   root.appendChild(main);
-  if (u.role === "head_barista") main.appendChild(scheduleAlarmBanner(u));
+  if (isLead(u)) main.appendChild(scheduleAlarmBanner(u));
   if (u.role === "barista" || u.role === "head_barista") main.appendChild(taskReminderBanner(u));
   const viewResult = (routes[route.name] || routes.home)(u, route.params);
   // Some routes (e.g. handbook) are async — handle both Promise and direct DOM node.
@@ -7156,7 +7165,7 @@ function render() {
 }
 
 function topbar(u) {
-  const roleLabel = { owner: "Owner", accountant: "Accountant", head_barista: "Head Barista", barista: "Barista", manager: "Manager", helper: "Helper" }[u.role] || u.role;
+  const roleLabel = { owner: "Owner", accountant: "Accountant", head_barista: "Head Barista", barista: "Barista", manager: "Operations Manager", helper: "Helper" }[u.role] || u.role;
   const children = [
     el("img", { class: "logo", src: CB_LOGO_SRC, alt: "Coffee Beats", style: { height: "52px" } }),
     el("div", { style: { flex: "1" } }),
@@ -7226,7 +7235,7 @@ function loginView() {
   const pinPad = el("div", { class: "card", style: { marginTop: "16px", display: "none" } });
   main.appendChild(pinPad);
 
-  const roleMap = { owner: "Owner", accountant: "Accountant", head_barista: "Head Barista", barista: "Barista", manager: "Manager", helper: "Helper" };
+  const roleMap = { owner: "Owner", accountant: "Accountant", head_barista: "Head Barista", barista: "Barista", manager: "Operations Manager", helper: "Helper" };
 
   function buildUserList(people) {
     userList.innerHTML = "";
@@ -7760,6 +7769,16 @@ function scheduleMissingBranches(u, start) {
     days.includes(_trAdd(r.week_of, ROSTER_DAYS.indexOf(r.day))));
   return _schedBranches(u).filter(b => !days.every(d => isBranchClosed(b, d)) && !has(b));
 }
+// Who owes the schedule that is due on `due`: the operations manager from their start date, the head
+// barista before that (Haïdi, 2027-01-02). The head barista can still edit the schedule either way.
+function scheduleOwners(due) {
+  const active = r => (state.users || []).filter(x => x.role === r && x.active !== false);
+  const managers = active("manager").filter(x => {
+    const joins = ((state.barista_dates || {})[x.id] || []).filter(e => e.type === "joined" && e.date).map(e => e.date).sort();
+    return !joins.length || joins[joins.length - 1] <= due;
+  });
+  return managers.length ? managers : active("head_barista");
+}
 function scheduleAlarmsFor(u, nowDate) {
   const nowD = nowDate || new Date(), today = localISODate(nowD);
   const thisSat = _trAdd(sundayOf(_trAdd(today, 1)), -1);
@@ -7775,9 +7794,9 @@ function scheduleAlarmsFor(u, nowDate) {
 }
 function scheduleAlarmBanner(u) {
   const box = el("div", { id: "schedule-alarm" });
-  if (!u || u.role !== "head_barista") return box;
+  if (!isLead(u)) return box;
   try {
-    for (const a of scheduleAlarmsFor(u)) {
+    for (const a of scheduleAlarmsFor(u).filter(a => scheduleOwners(a.due).some(x => x.id === u.id))) {
       const br = a.missing.map(branchLabel).join(" + ");
       const card = el("div", { role: "alert", style: { margin: "0 0 14px", padding: "22px 16px", borderRadius: "14px", background: "#c00000", color: "#fff", textAlign: "center", border: "4px solid #7f0000" } });
       card.appendChild(el("div", { style: { fontSize: "28px", fontWeight: "900", lineHeight: "1.25" } },
@@ -8004,34 +8023,34 @@ routes.home = function (u) {
   }
 
   // ── Head barista: full frontline + management extras ──
-  if (u.role === "head_barista") {
-    tiles.appendChild(tile("📅", T("Weekly Schedule","الجدول الأسبوعي"), T("Shifts by day · Maadi + OX","الشيفتات حسب اليوم · معادي وOX"), () => go("roster")));
-    tiles.appendChild(tile("📖", T("Barista Handbook","دليل البريستا"), T("Recipes & drink guide","الوصفات ودليل المشروبات"), () => go("handbook")));
-    tiles.appendChild(tile("📱", T("App Guide","دليل التطبيق"), T("How to use this app (EN + AR)","كيفية استخدام التطبيق (عربي وإنجليزي)"), () => go("app_guide")));
-    tiles.appendChild(tile("🗑️", T("Record Waste","تسجيل الهدر"), T("Every shift","كل شيفت"), () => go("waste_new")));
-    tiles.appendChild(tile("📋", T("Waste Log","سجل الهدر"), T("View recent entries","عرض الإدخالات الأخيرة"), () => go("waste_list")));
-    tiles.appendChild(tile("📦", T("Inventory Count","جرد المخزون"), T("Monthly / adjust","شهري / تعديل"), () => go("snapshot_new")));
-    tiles.appendChild(tile("🧾", T("Record Purchase","تسجيل مشترى"), T("Upload receipt","رفع الفاتورة"), () => go("purchase_new")));
-    tiles.appendChild(tile("📑", T("Purchases Log","سجل المشتريات"), T("View receipts","عرض الفواتير"), () => go("purchase_list")));
-    tiles.appendChild(tile("🎪", T("Event Stock Usage","مخزون الفعاليات"), T("Events without the till · deducts stock","فعاليات بدون الكاشير · يخصم من المخزون"), () => go("event_consumption")));
-    tiles.appendChild(tile("🧾", T("Overheads & Maintenance","المصروفات والصيانة"), T("Log one-off costs · maintenance & pest-control schedule","تسجيل مصروفات لمرة واحدة · جدول الصيانة ومكافحة الحشرات"), () => go("overhead_log_new")));
-    tiles.appendChild(tile("📋", T("My Shifts","شيفتاتي"), T("History","السجل"), () => go("shifts")));
-    tiles.appendChild(tile("🔒", T("Shift Close","إغلاق الشيفت"), T("End-of-shift summary","ملخص نهاية الشيفت"), () => go("shift_close_new")));
-    tiles.appendChild(tile("📅", T("Shift Closes (Month)","إغلاقات الشيفت (الشهر)"), T("Every day's end-of-shift log","سجل نهاية الشيفت لكل يوم"), () => go("shift_close_list")));
-    tiles.appendChild(tile("🧹", T("Cleaning Log","سجل النظافة"), T("Upload checklist photo","رفع صورة قائمة التحقق"), () => go("cleaning_log_new")));
-    tiles.appendChild(tile("📷", T("Photo Gallery","معرض الصور"), T("Drive photo repository","مستودع صور Drive"), () => go("photo_gallery")));
-    tiles.appendChild(tile("📁", T("Assets","الملفات"), T("Files & documents","الملفات والمستندات"), () => go("assets_list")));
+  if (isLead(u)) {
+    if (u.role !== "manager" || canAccess("roster", u)) tiles.appendChild(tile("📅", T("Weekly Schedule","الجدول الأسبوعي"), T("Shifts by day · Maadi + OX","الشيفتات حسب اليوم · معادي وOX"), () => go("roster")));
+    if (u.role !== "manager" || canAccess("handbook", u)) tiles.appendChild(tile("📖", T("Barista Handbook","دليل البريستا"), T("Recipes & drink guide","الوصفات ودليل المشروبات"), () => go("handbook")));
+    if (u.role !== "manager" || canAccess("app_guide", u)) tiles.appendChild(tile("📱", T("App Guide","دليل التطبيق"), T("How to use this app (EN + AR)","كيفية استخدام التطبيق (عربي وإنجليزي)"), () => go("app_guide")));
+    if (u.role !== "manager" || canAccess("waste_new", u)) tiles.appendChild(tile("🗑️", T("Record Waste","تسجيل الهدر"), T("Every shift","كل شيفت"), () => go("waste_new")));
+    if (u.role !== "manager" || canAccess("waste_list", u)) tiles.appendChild(tile("📋", T("Waste Log","سجل الهدر"), T("View recent entries","عرض الإدخالات الأخيرة"), () => go("waste_list")));
+    if (u.role !== "manager" || canAccess("snapshot_new", u)) tiles.appendChild(tile("📦", T("Inventory Count","جرد المخزون"), T("Monthly / adjust","شهري / تعديل"), () => go("snapshot_new")));
+    if (u.role !== "manager" || canAccess("purchase_new", u)) tiles.appendChild(tile("🧾", T("Record Purchase","تسجيل مشترى"), T("Upload receipt","رفع الفاتورة"), () => go("purchase_new")));
+    if (u.role !== "manager" || canAccess("purchase_list", u)) tiles.appendChild(tile("📑", T("Purchases Log","سجل المشتريات"), T("View receipts","عرض الفواتير"), () => go("purchase_list")));
+    if (u.role !== "manager" || canAccess("event_consumption", u)) tiles.appendChild(tile("🎪", T("Event Stock Usage","مخزون الفعاليات"), T("Events without the till · deducts stock","فعاليات بدون الكاشير · يخصم من المخزون"), () => go("event_consumption")));
+    if (u.role !== "manager" || canAccess("overhead_log_new", u)) tiles.appendChild(tile("🧾", T("Overheads & Maintenance","المصروفات والصيانة"), T("Log one-off costs · maintenance & pest-control schedule","تسجيل مصروفات لمرة واحدة · جدول الصيانة ومكافحة الحشرات"), () => go("overhead_log_new")));
+    if (u.role !== "manager" || canAccess("shifts", u)) tiles.appendChild(tile("📋", T("My Shifts","شيفتاتي"), T("History","السجل"), () => go("shifts")));
+    if (u.role !== "manager" || canAccess("shift_close_new", u)) tiles.appendChild(tile("🔒", T("Shift Close","إغلاق الشيفت"), T("End-of-shift summary","ملخص نهاية الشيفت"), () => go("shift_close_new")));
+    if (u.role !== "manager" || canAccess("shift_close_list", u)) tiles.appendChild(tile("📅", T("Shift Closes (Month)","إغلاقات الشيفت (الشهر)"), T("Every day's end-of-shift log","سجل نهاية الشيفت لكل يوم"), () => go("shift_close_list")));
+    if (u.role !== "manager" || canAccess("cleaning_log_new", u)) tiles.appendChild(tile("🧹", T("Cleaning Log","سجل النظافة"), T("Upload checklist photo","رفع صورة قائمة التحقق"), () => go("cleaning_log_new")));
+    if (u.role !== "manager" || canAccess("photo_gallery", u)) tiles.appendChild(tile("📷", T("Photo Gallery","معرض الصور"), T("Drive photo repository","مستودع صور Drive"), () => go("photo_gallery")));
+    if (u.role !== "manager" || canAccess("assets_list", u)) tiles.appendChild(tile("📁", T("Assets","الملفات"), T("Files & documents","الملفات والمستندات"), () => go("assets_list")));
     tiles.appendChild(pettyCashTile());
     if (u.branches.includes("maadi")) {
       tiles.appendChild(maadiCashTile());
-      tiles.appendChild(tile("🏧", T("Maadi Deposits","إيداعات المعادي"), T("Weekly cash → bank","الإيداع الأسبوعي → البنك"), () => go("maadi_deposits")));
+      if (u.role !== "manager" || canAccess("maadi_deposits", u)) tiles.appendChild(tile("🏧", T("Maadi Deposits","إيداعات المعادي"), T("Weekly cash → bank","الإيداع الأسبوعي → البنك"), () => go("maadi_deposits")));
     }
-    tiles.appendChild(tile("🏦", T("Bank Ledger","دفتر البنك"), T("Transfers & card payments","التحويلات ومدفوعات البطاقة"), () => go("bank")));
-    tiles.appendChild(tile("📉", T("Inventory Status","حالة المخزون"), T("Low-stock alerts & restock","تنبيهات نقص المخزون وإعادة الطلب"), () => go("reorder_action_list")));
-    tiles.appendChild(tile("🧠", T("Inventory Engine","محرك المخزون"), T("POS-driven intelligence · predictive reorder","ذكاء مدفوع بنقاط البيع · إعادة طلب تنبؤية"), () => go("inventory_engine")));
+    if (u.role !== "manager" || canAccess("bank", u)) tiles.appendChild(tile("🏦", T("Bank Ledger","دفتر البنك"), T("Transfers & card payments","التحويلات ومدفوعات البطاقة"), () => go("bank")));
+    if (u.role !== "manager" || canAccess("reorder_action_list", u)) tiles.appendChild(tile("📉", T("Inventory Status","حالة المخزون"), T("Low-stock alerts & restock","تنبيهات نقص المخزون وإعادة الطلب"), () => go("reorder_action_list")));
+    if (u.role !== "manager" || canAccess("inventory_engine", u)) tiles.appendChild(tile("🧠", T("Inventory Engine","محرك المخزون"), T("POS-driven intelligence · predictive reorder","ذكاء مدفوع بنقاط البيع · إعادة طلب تنبؤية"), () => go("inventory_engine")));
     if (canAccess("inventory_prices", u)) tiles.appendChild(tile("💲", T("Inventory Prices","أسعار المخزون"), T("What every item costs · auto-updates from purchases","سعر كل صنف · يتحدث من المشتريات"), () => go("inventory_prices")));
-    tiles.appendChild(tile("🏪", T("Supplier List","قائمة الموردين"), T("Manage suppliers per item","إدارة الموردين لكل صنف"), () => go("supplier_list")));
-    tiles.appendChild(tile("🏆", T("Leaderboard","لوحة الصدارة"), T("Monthly staff rankings · #1 earns a bonus","ترتيب الفريق الشهري · الأول يحصل على مكافأة"), () => go("leaderboard")));
+    if (u.role !== "manager" || canAccess("supplier_list", u)) tiles.appendChild(tile("🏪", T("Supplier List","قائمة الموردين"), T("Manage suppliers per item","إدارة الموردين لكل صنف"), () => go("supplier_list")));
+    if (u.role !== "manager" || canAccess("leaderboard", u)) tiles.appendChild(tile("🏆", T("Leaderboard","لوحة الصدارة"), T("Monthly staff rankings · #1 earns a bonus","ترتيب الفريق الشهري · الأول يحصل على مكافأة"), () => go("leaderboard")));
     tiles.appendChild(_notifTile());
     tiles.appendChild(sectionHeader("التدريب الشهري · Training"));
     (() => {
@@ -8047,25 +8066,26 @@ routes.home = function (u) {
       if (_pending) _t.style.borderColor = "var(--accent)";
       tiles.appendChild(_t);
     })();
+    if (u.role === "manager") tiles.appendChild(tile("📝", T("Training Tests","اختبارات التدريب"), T("Issue and follow the monthly test","إصدار ومتابعة الاختبار الشهري"), () => go("training_dashboard")));
     tiles.appendChild(sectionHeader("HR"));
-    tiles.appendChild(tile("💰", T("Salaries","الرواتب"), T("Monthly transfers","التحويلات الشهرية"), () => go("salaries")));
-    tiles.appendChild(tile("⚖", T("Penalties","الخصومات"), T("Half/full day deductions","خصومات نصف يوم / يوم كامل"), () => go("penalties")));
-    tiles.appendChild(tile("🌴", T("Request Leave","طلب إجازة"), T("Annual or sick leave","إجازة سنوية أو مرضية"), () => go("leave_new")));
-    tiles.appendChild(tile("📋", T("Leave Requests","طلبات الإجازة"), T("Approve · reject · view all","قبول · رفض · عرض الكل"), () => go("leave_list")));
-    tiles.appendChild(tile("🏆", T("KPI Scorecards","بطاقات الأداء"), T("Team performance dashboard","لوحة أداء الفريق"), () => go("scorecard")));
-    tiles.appendChild(tile("📊", T("My Scorecard","بطاقة أدائي"), T("My points & progress this month","نقاطي وتقدمي هذا الشهر"), () => go("my_scorecard")));
+    if (u.role !== "manager" || canAccess("salaries", u)) tiles.appendChild(tile("💰", T("Salaries","الرواتب"), T("Monthly transfers","التحويلات الشهرية"), () => go("salaries")));
+    if (u.role !== "manager" || canAccess("penalties", u)) tiles.appendChild(tile("⚖", T("Penalties","الخصومات"), T("Half/full day deductions","خصومات نصف يوم / يوم كامل"), () => go("penalties")));
+    if (u.role !== "manager" || canAccess("leave_new", u)) tiles.appendChild(tile("🌴", T("Request Leave","طلب إجازة"), T("Annual or sick leave","إجازة سنوية أو مرضية"), () => go("leave_new")));
+    if (u.role !== "manager" || canAccess("leave_list", u)) tiles.appendChild(tile("📋", T("Leave Requests","طلبات الإجازة"), T("Approve · reject · view all","قبول · رفض · عرض الكل"), () => go("leave_list")));
+    if (u.role !== "manager" || canAccess("scorecard", u)) tiles.appendChild(tile("🏆", T("KPI Scorecards","بطاقات الأداء"), T("Team performance dashboard","لوحة أداء الفريق"), () => go("scorecard")));
+    if (u.role !== "manager" || canAccess("my_scorecard", u)) tiles.appendChild(tile("📊", T("My Scorecard","بطاقة أدائي"), T("My points & progress this month","نقاطي وتقدمي هذا الشهر"), () => go("my_scorecard")));
     const _selfUsrHB = state.users.find(x => x.id === u.id);
     const _hasIdHB = (_selfUsrHB?.id_photo_urls || []).length > 0;
-    tiles.appendChild(tile("🪪", T("My ID","بطاقتي"), _hasIdHB ? T("✓ ID uploaded","✓ تم رفع البطاقة") : T("Upload your government ID","ارفع بطاقتك الشخصية"), () => go("my_id")));
-    tiles.appendChild(tile("💰", T("My Salary & Leaves","راتبي وإجازاتي"), T("Salary · deductions · leaves","الراتب · الخصومات · الإجازات"), () => go("my_hr")));
-    tiles.appendChild(tile("👥", T("Staff HR","الموارد البشرية للفريق"), T("Payroll · penalties · leaves overview","نظرة عامة على الرواتب والخصومات والإجازات"), () => go("staff_hr")));
-    tiles.appendChild(tile("📋", T("My Job Description","مهامي ومسؤولياتي"), T("Duties & responsibilities","الوصف الوظيفي"), () => go("my_jd")));
-    tiles.appendChild(tile("🗂️", T("Data Management","إدارة البيانات"), T("Fix a mistaken entry — edits are logged","تصحيح إدخال خاطئ — يتم تسجيل التعديلات"), () => go("data_management")));
+    if (u.role !== "manager" || canAccess("my_id", u)) tiles.appendChild(tile("🪪", T("My ID","بطاقتي"), _hasIdHB ? T("✓ ID uploaded","✓ تم رفع البطاقة") : T("Upload your government ID","ارفع بطاقتك الشخصية"), () => go("my_id")));
+    if (u.role !== "manager" || canAccess("my_hr", u)) tiles.appendChild(tile("💰", T("My Salary & Leaves","راتبي وإجازاتي"), T("Salary · deductions · leaves","الراتب · الخصومات · الإجازات"), () => go("my_hr")));
+    if (u.role !== "manager" || canAccess("staff_hr", u)) tiles.appendChild(tile("👥", T("Staff HR","الموارد البشرية للفريق"), T("Payroll · penalties · leaves overview","نظرة عامة على الرواتب والخصومات والإجازات"), () => go("staff_hr")));
+    if (u.role !== "manager" || canAccess("my_jd", u)) tiles.appendChild(tile("📋", T("My Job Description","مهامي ومسؤولياتي"), T("Duties & responsibilities","الوصف الوظيفي"), () => go("my_jd")));
+    if (u.role !== "manager" || canAccess("data_management", u)) tiles.appendChild(tile("🗂️", T("Data Management","إدارة البيانات"), T("Fix a mistaken entry — edits are logged","تصحيح إدخال خاطئ — يتم تسجيل التعديلات"), () => go("data_management")));
     tiles.appendChild(_suggTile(u));
   }
 
-  // ── Manager / Helper (Zawya only): handbook only ──
-  if (u.role === "manager" || u.role === "helper") {
+  // ── Helper: handbook only ──
+  if (u.role === "helper") {
     tiles.appendChild(tile("📅", "Weekly Schedule", "Shifts by day · read only", () => go("roster")));
     tiles.appendChild(tile("📖", "Barista Handbook", "Recipes & drink guide", () => go("handbook")));
     tiles.appendChild(tile("📱", "App Guide", "How to use this app (EN + AR)", () => go("app_guide")));
@@ -8160,7 +8180,7 @@ routes.home = function (u) {
   if (_moNote) wrap.appendChild(_moNote);
   // ---------- Month-end cash close banner (last day of the month) ----------
   // Head barista (and owner) must empty the Maadi drawer and petty cash before the month ends.
-  if (u.role === "head_barista" || u.role === "owner") {
+  if (isLead(u) || u.role === "owner") {
     const me = monthEndCashStatus();
     if (me.isLastDay && me.total > 0 && !branchShut("maadi")) {
       const card = el("div", { class: "card", style: { borderColor: "var(--bad)", background: "#fff5f5", marginTop: "16px" } });
@@ -10216,7 +10236,7 @@ routes.reorder_action_list = function (u) {
 // only the owner removes. Each entry: one name + its other spellings (Arabic, English, شركة …).
 function supplierNamesCard(u) {
   const card = el("div", { class: "card", style: { marginBottom: "14px" } });
-  const canEdit = u.role === "owner" || u.role === "head_barista";
+  const canEdit = u.role === "owner" || isLead(u);
   const splitList = (v) => String(v || "").split(/[,،\n]/).map(x => x.trim()).filter(Boolean);
   const save = (rec) => {
     state.supplier_aliases = (state.supplier_aliases || []).filter(x => x.id !== rec.id);
@@ -11919,7 +11939,7 @@ routes.purchase_list = function (u) {
         }
       }, "🗑"));
       rowChildren.push(actions);
-    } else if (u.role === "head_barista") {
+    } else if (isLead(u)) {
       // Head barista (Haïdi, 2026-12-12): change how a purchase was paid after the fact —
       // e.g. bought on credit / card, settled later from petty cash or the Maadi drawer.
       // Only the payment source and payment date; everything else stays owner-only.
@@ -12540,10 +12560,10 @@ routes.petty_cash = function (u) {
     btns.appendChild(el("button", { class: "btn secondary", onClick: () => addTopup("pool") }, T("➕ Top-up","➕ شحن")));
     btns.appendChild(el("button", { class: "btn ghost", onClick: () => correctBalance("pool") }, T("✎ Correct balance","✎ تصحيح الرصيد")));
   }
-  if (u.role === "head_barista") {
+  if (isLead(u)) {
     btns.appendChild(el("button", { class: "btn secondary", onClick: () => addExpense() }, T("🧾 Expenditure","🧾 مصروف")));
   }
-  if (poolBal > 0 && (u.role === "owner" || u.role === "head_barista")) {
+  if (poolBal > 0 && (u.role === "owner" || isLead(u))) {
     btns.appendChild(el("button", { class: "btn ghost", onClick: () => promptMonthReset() }, T("🏦 Bank all & start fresh","🏦 إيداع الكل وبدء جديد")));
   }
   if (btns.children.length > 0) card.appendChild(btns);
@@ -12835,7 +12855,7 @@ routes.salaries = function (u) {
   const wrap = el("div", {});
   wrap.appendChild(header(T("Salaries","الرواتب"), T("Set each barista's salary, track loans, and see total due this month.","حدد راتب كل بريستا، تتبّع السلف، واعرض الإجمالي المستحق هذا الشهر.")));
 
-  if (!["owner","accountant","head_barista"].includes(u.role)) {
+  if (!["owner","accountant","head_barista","manager"].includes(u.role)) {
     wrap.appendChild(el("div", { class: "card" }, "Access restricted."));
     wrap.appendChild(btnBack());
     return wrap;
@@ -12998,7 +13018,7 @@ routes.salaries = function (u) {
     }
     const sickCard = el("div", { class: "card", style: { marginTop: "12px" } });
     sickCard.appendChild(el("div", { class: "muted small", style: { textTransform:"uppercase", letterSpacing:"1px" } }, T("Sick leaves (¼ day deducted per leave)","الإجازات المرضية (خصم ربع يوم لكل إجازة)")));
-    if (u.role === "owner" || u.role === "accountant" || u.role === "head_barista") {
+    if (u.role === "owner" || u.role === "accountant" || isLead(u)) {
       sickCard.appendChild(el("button", { class: "btn secondary", style: { marginTop: "8px" }, onClick: addSickLeave }, T("➕ Record sick leave","➕ تسجيل إجازة مرضية")));
     }
     const monthSick = state.sick_leave_deductions.filter(l => (l.month || (l.date||"").slice(0,7)) === month);
@@ -13062,7 +13082,7 @@ routes.salaries = function (u) {
         el("div", { class: "v" }, ""),
       ]));
     }
-    if (u.role === "owner" || u.role === "accountant" || u.role === "head_barista") {
+    if (u.role === "owner" || u.role === "accountant" || isLead(u)) {
       otCard.appendChild(el("button", { class: "btn secondary", style: { marginTop: "10px" }, onClick: addOvertime }, T("➕ Log overtime hours","➕ تسجيل ساعات أوفرتايم")));
     }
     const monthOT = state.overtime_logs.filter(l => (l.month || (l.date||"").slice(0,7)) === month);
@@ -13796,7 +13816,7 @@ routes.penalties = function (u) {
   wrap.appendChild(header(T("Penalties","الخصومات"), T("Auto-calculated from each barista's monthly salary.","تُحسب تلقائياً من الراتب الشهري لكل بريستا.")));
 
   // Per spec: only owner + head_barista can ENTER. Accountant can VIEW.
-  if (!["owner","accountant","head_barista"].includes(u.role)) {
+  if (!["owner","accountant","head_barista","manager"].includes(u.role)) {
     wrap.appendChild(el("div", { class: "card" }, "Access restricted."));
     wrap.appendChild(btnBack());
     return wrap;
@@ -13806,7 +13826,7 @@ routes.penalties = function (u) {
   state.salary_config       = state.salary_config       || {};
   state.deleted_penalties   = state.deleted_penalties   || [];
 
-  const canEnter = (u.role === "owner" || u.role === "head_barista");
+  const canEnter = (u.role === "owner" || isLead(u));
   // Only the owner may edit or delete a penalty, or clear the penalty trash (Haïdi, 2026-12-15):
   // head baristas were deleting penalties, including their own. They can still RECORD penalties
   // and restore deleted ones.
@@ -14171,7 +14191,7 @@ routes.maadi_deposits = function (u) {
   const wrap = el("div", {});
   wrap.appendChild(header(T("Maadi weekly cash deposit","إيداع المعادي النقدي الأسبوعي"), T("Head barista deposits Maadi branch cash at the bank each week.","رئيس البريستا يودع نقدية فرع المعادي في البنك أسبوعياً.")));
 
-  if (!["owner","accountant","head_barista"].includes(u.role)) {
+  if (!["owner","accountant","head_barista","manager"].includes(u.role)) {
     wrap.appendChild(el("div", { class: "card" }, "Access restricted."));
     wrap.appendChild(btnBack());
     return wrap;
@@ -14179,7 +14199,7 @@ routes.maadi_deposits = function (u) {
 
   state.maadi_deposits = state.maadi_deposits || [];
 
-  const canLog = (u.role === "head_barista" && u.branches.includes("maadi")) || u.role === "owner";
+  const canLog = (isLead(u) && u.branches.includes("maadi")) || u.role === "owner";
   if (canLog) {
     wrap.appendChild(el("button", { class: "btn secondary", onClick: addDeposit }, T("➕ Log weekly deposit","➕ تسجيل إيداع أسبوعي")));
   }
@@ -14263,7 +14283,7 @@ routes.maadi_deposits = function (u) {
 // MAADI CASH TRACKER — home card + full ledger (see maadiCashLedger)
 // ==============================================================
 function maadiCashCanEdit(u) {
-  return u && (u.role === "owner" || (u.role === "head_barista" && (u.branches || []).includes("maadi")));
+  return u && (u.role === "owner" || (isLead(u) && (u.branches || []).includes("maadi")));
 }
 
 function maadiCashPrompt(type, onDone) {
@@ -15526,15 +15546,15 @@ function autoRemindScheduleGaps() {
   const cu = typeof currentUser === "function" ? currentUser() : null;
   if (!state._auth || !cu || !["owner", "head_barista"].includes(cu.role)) return;
   if (!_pulledThisSession) return;
-  for (const hb of (state.users || []).filter(x => x.role === "head_barista" && x.active !== false)) {
+  for (const hb of (state.users || []).filter(x => isLead(x) && x.active !== false)) {
     for (const a of scheduleAlarmsFor(hb)) {
-      if (a.late) continue;
+      if (a.late || !scheduleOwners(a.due).some(x => x.id === hb.id)) continue;
       notifyLeadershipRole("weekly_schedule", `Weekly schedule reminder — ${hb.name}`,
         `No schedule yet for ${a.missing.join(", ")} for Sat ${a.start} – Fri ${a.end}. Submit it by Friday noon (${a.due}) to avoid a ½-day deduction.`);
     }
   }
 }
-// Head barista owes half a day for every schedule week (Sat → Fri) still empty for a branch they run at
+// Whoever owns the schedule (scheduleOwners) owes half a day for every schedule week (Sat → Fri) still empty for a branch they run at
 // Friday noon before it starts (Haïdi, 2026-12-27). Weeks up to 26 Dec were judged under the old Sunday
 // rule and are not re-checked. Owner/head-barista devices run this; the id (keyed on the Sunday inside the
 // week, as before) keeps it to one penalty per head barista per week and lets a deleted one stay deleted.
@@ -15545,15 +15565,13 @@ function autoApplyMissingSchedulePenalties() {
   if (!_pulledThisSession) return 0;
   const nowD = new Date();
   const thisSat = _trAdd(sundayOf(_trAdd(localISODate(nowD), 1)), -1);
-  const heads = (state.users || []).filter(x => x.role === "head_barista" && x.active);
-  if (!heads.length) return 0;
   state.penalties = state.penalties || [];
   const tomb = _tombstoneSet();
   let created = 0;
   for (let i = -1; i <= 5; i++) {
     const start = _trAdd(thisSat, -7 * i), due = _trAdd(start, -1);
     if (start < SCHEDULE_NOON_FROM || nowD < new Date(due + "T12:00:00")) continue; // still time to submit
-    for (const hb of heads) {
+    for (const hb of scheduleOwners(due)) {
       const bad = scheduleMissingBranches(hb, start);
       if (!bad.length) continue;
       const pid = `sched_${hb.id}_${_trAdd(start, 1)}`;
@@ -15568,7 +15586,7 @@ function autoApplyMissingSchedulePenalties() {
         note: `Auto: weekly schedule (${bad.join(", ")}) for Sat ${start} not submitted by Friday noon — half day deducted`,
         auto_schedule: true,
       });
-      notifyHaidi(`Weekly schedule not submitted — ${hb.name}`, `No schedule for ${bad.join(", ")} for the week from ${start} by Friday noon. Half day deducted from ${hb.name}.`);
+      notifyHaidi(`Weekly schedule not submitted — ${hb.name}`, `No schedule for ${bad.join(", ")} for the week from ${start} by Friday noon. ${salary ? `Half day deducted from ${hb.name}.` : `Half day recorded for ${hb.name}; no salary is set in the app, so deduct it by hand.`}`);
       created++;
     }
   }
@@ -16645,7 +16663,7 @@ routes.overhead_log_new = function (u) {
     T("One-off, non-stock costs: marketing, uniforms, software, repairs, legal, misc. Stock purchases go in the Purchase Log.",
       "مصروفات لمرة واحدة مش مخزون: دعاية، يونيفورم، سوفت وير، إصلاحات، قانوني، نثريات. مشتريات المخزون تتسجل في سجل المشتريات.")));
 
-  if (!["owner","accountant","head_barista"].includes(u.role)) {
+  if (!["owner","accountant","head_barista","manager"].includes(u.role)) {
     wrap.appendChild(el("div", { class: "card" }, T("Access restricted.","الوصول مقيّد.")));
     wrap.appendChild(btnBack());
     return wrap;
@@ -16655,7 +16673,7 @@ routes.overhead_log_new = function (u) {
 
   const month = new Date().toISOString().slice(0, 7);
   // Branches this user may log against.
-  const myBranches = (u.role === "head_barista")
+  const myBranches = (isLead(u))
     ? (u.branches || []).filter(b => allBranches().includes(b))
     : activeBranches();
 
@@ -16665,7 +16683,7 @@ routes.overhead_log_new = function (u) {
   // ── This month's variable overhead, visible to this user ──
   const mine = state.overheads
     .filter(o => ((o.month || (o.date || "").slice(0, 7)) === month) && !isRecurringOverheadCat(o.category))
-    .filter(o => u.role !== "head_barista" || myBranches.includes(o.branch) || o.branch === "events")
+    .filter(o => !isLead(u) || myBranches.includes(o.branch) || o.branch === "events")
     .slice()
     .sort((a, b) => (b.at || b.date || "").localeCompare(a.at || a.date || ""));
 
@@ -16696,7 +16714,7 @@ routes.overhead_log_new = function (u) {
         el("div", { class: "v", style: { display: "flex", alignItems: "center", gap: "6px" } }, [
           el("span", {}, money(o.amount)),
           // Head barista + owner can change the payment source later (e.g. credit card → petty cash).
-          ...((u.role === "owner" || u.role === "head_barista") ? [overheadEventBtn(o, () => render()), overheadPaidFromEditBtn(o, () => render())] : []),
+          ...((u.role === "owner" || isLead(u)) ? [overheadEventBtn(o, () => render()), overheadPaidFromEditBtn(o, () => render())] : []),
         ]),
       ]));
     }
@@ -16706,7 +16724,7 @@ routes.overhead_log_new = function (u) {
     T("Made a mistake? Ask the owner, or fix it in Data Management.",
       "غلط في إدخال؟ كلّم المالك، أو صحّحه من إدارة البيانات.")));
 
-  if (u.role === "owner" || u.role === "head_barista")
+  if (u.role === "owner" || isLead(u))
     wrap.appendChild(overheadEventHistoryCard(o => u.role === "owner" || myBranches.includes(o.branch) || o.branch === "events", () => render()));
 
   // ── Maintenance & pest-control schedule ──
@@ -19166,7 +19184,7 @@ routes.roster = function (u) {
   state.rosters = state.rosters || [];
   const _rosterMonth = new Date().toISOString().slice(0, 7);
   const _rosterAssign = getLeadershipAssignment(_rosterMonth);
-  const canEdit = u.role === "owner" || u.role === "head_barista" ||
+  const canEdit = u.role === "owner" || isLead(u) ||
     (_rosterAssign && _rosterAssign.weekly_schedule === u.id);
 
   // The schedule is shown Saturday → Friday, like the date picker's calendar. Saved rows keep their
@@ -19189,7 +19207,7 @@ routes.roster = function (u) {
     "Event days and shifts are pulled from the Coffee Beats Events Google Calendar via the Calendar API. Only days with events appear in the schedule grid."));
   const calStatusEl = el("div", { class: "muted small", style: { fontStyle: "italic" } }, "");
   evStatusCard.appendChild(calStatusEl);
-  if (u.role === "owner" || u.role === "head_barista") {
+  if (u.role === "owner" || isLead(u)) {
     const keyWrap = el("div", { style: { marginTop: "10px", display: "flex", gap: "8px", alignItems: "center", flexWrap: "wrap" } });
     keyWrap.appendChild(el("span", { class: "muted small" }, "API Key:"));
     const keyInp = el("input", { type: "password", value: state.gcal_api_key || "", placeholder: "AIza…", style: { flex: "1", fontSize: "12px", minWidth: "180px" } });
@@ -19751,7 +19769,7 @@ routes.roster = function (u) {
       body.appendChild(el("div", { class: "banner-arch" }, T("Read-only — your weekly schedule. Ask the head barista if anything looks off.","للعرض فقط — جدولك الأسبوعي. اسأل رئيس البريستا إذا لاحظت خطأ.")));
     }
 
-    const staff = state.users.filter(x => x.active && (x.role === "barista" || x.role === "head_barista"));
+    const staff = state.users.filter(x => x.active && (x.role === "barista" || x.role === "head_barista" || x.role === "manager"));
 
     // Helper: get approved-leave user IDs for a specific calendar date
     function onLeaveIds(dateStr) {
@@ -20666,7 +20684,7 @@ routes.users = function (u) {
       roleEl = el("select", { style: { width: "100%", padding: "8px", borderRadius: "8px", border: "1px solid var(--border,#ddd)", background: "var(--surface,#fff)", color: "var(--ink,#222)" } }, [
         el("option", { value: "barista",      selected: usr.role === "barista"      ? "true" : null }, "Barista"),
         el("option", { value: "head_barista", selected: usr.role === "head_barista" ? "true" : null }, "Head Barista"),
-        el("option", { value: "manager",      selected: usr.role === "manager"      ? "true" : null }, "Manager"),
+        el("option", { value: "manager",      selected: usr.role === "manager"      ? "true" : null }, "Operations Manager"),
         el("option", { value: "helper",       selected: usr.role === "helper"       ? "true" : null }, "Helper"),
         el("option", { value: "accountant",   selected: usr.role === "accountant"   ? "true" : null }, "Accountant"),
         el("option", { value: "owner",        selected: usr.role === "owner"        ? "true" : null }, "Owner"),
@@ -22488,7 +22506,7 @@ routes.settings = function (u) {
     }
 
     teamBody.innerHTML = "";
-    const roleLabel = { owner: "Owner", accountant: "Accountant", head_barista: "Head Barista", barista: "Barista", manager: "Manager", helper: "Helper" };
+    const roleLabel = { owner: "Owner", accountant: "Accountant", head_barista: "Head Barista", barista: "Barista", manager: "Operations Manager", helper: "Helper" };
 
     const activeStaff   = allStaff.filter(s => s.active !== false);
     const archivedStaff = allStaff.filter(s => s.active === false);
@@ -22702,7 +22720,7 @@ routes.settings = function (u) {
     const roleIn = el("select", { style: { marginBottom: "8px" } }, [
       el("option", { value: "barista" },      "Barista"),
       el("option", { value: "head_barista" }, "Head Barista"),
-      el("option", { value: "manager" },      "Manager"),
+      el("option", { value: "manager" },      "Operations Manager"),
       el("option", { value: "helper" },       "Helper"),
       el("option", { value: "accountant" },   "Accountant"),
     ]);
@@ -24222,8 +24240,8 @@ routes.leave_new = function (u) {
 
   state.leaves = state.leaves || [];
 
-  const canRequestForOthers = (u.role === "owner" || u.role === "head_barista");
-  const staff = state.users.filter(x => x.active && (x.role === "barista" || x.role === "head_barista"));
+  const canRequestForOthers = (u.role === "owner" || isLead(u));
+  const staff = state.users.filter(x => x.active && (x.role === "barista" || x.role === "head_barista" || (x.role === "manager" && x.id === u.id)));
 
   const today = new Date().toISOString().slice(0, 10);
   // Minimum start date for annual leave = today + 7 days
@@ -24440,7 +24458,7 @@ routes.leave_list = function (u) {
 
   state.leaves = state.leaves || [];
 
-  const canManage = (u.role === "owner" || u.role === "head_barista");
+  const canManage = (u.role === "owner" || isLead(u));
 
   // ── Tabs: Requests (existing list) vs Monthly Summary (managers only) ──
   let activeLeaveTab = "requests"; // "requests" | "monthly"
@@ -26130,8 +26148,10 @@ routes.handbook = function (u) {
         {"type": "bullets", "items": ["A <strong>red box at the top of every screen</strong> tells you what is due. Tap a line to open that screen.", "<strong>✅ I confirm I've seen these</strong> only tells the app you read it. It does <strong>not</strong> do the task and does not cancel a penalty.", "The box stays until you confirm, even after the due date (up to 7 days). <strong>✓ Done</strong> means the task is finished; confirm to clear the line.", "Schedule weeks run <strong>Saturday to Friday</strong>.", "If your branch is marked <strong>closed</strong> on the Weekly Schedule, you get no reminders and no penalties for it."]},
         {"type": "subheader", "text": "Barista: every shift"},
         {"type": "bullets", "items": ["<strong>1. Clock in</strong> on the Counterpoint till before your shift starts. The app checks this by itself. Up to 10 minutes late is fine; after that there is a deduction, and not clocking in at all costs 3 days.", "<strong>2. Waste log</strong> before you leave. Nothing wasted? Tap <strong>No waste</strong>.", "<strong>3. Cleaning log</strong> with a photo of the checklist.", "<strong>4. Shift close</strong> if you work the last shift of the day.", "Missing waste or cleaning log = <strong>¼ day</strong>. Waste is charged to the last shift, cleaning to the morning opener.", "<strong>Once a month:</strong> take your training test when it appears."]},
+        {"type": "subheader", "text": "Operations manager"},
+        {"type": "bullets", "items": ["Runs the branches and reports to the owner. <strong>Weekly schedule</strong> on the app by Friday noon (still empty then: ½ day; a red banner warns from Wednesday), approve or refuse leave, record penalties with the reason.", "Check waste, shift close, purchases, petty cash and stock alerts; match cash with the system every week. Issue the monthly training test.", "Supplier prices, drink costs, profit, salaries and the bank ledger are closed until the owner opens them."]},
         {"type": "subheader", "text": "Head barista: extra tasks"},
-        {"type": "bullets", "items": ["<strong>Everything a barista does</strong> on your own shifts, plus the tasks below.", "<strong>Weekly schedule: by Friday noon</strong> for the week starting the next day. A <strong>large red banner</strong> appears from Wednesday and only goes away when the schedule is in. Still empty at Friday noon = <strong>½ day</strong>.", "<strong>Maadi cash deposit:</strong> every week, by Thursday. Reminder from Tuesday.", "<strong>Month end:</strong> count the stock at each open branch (missing count = ½ day), and on the last day deposit all the Maadi drawer cash and bank the petty cash.", "<strong>Maintenance and pest control:</strong> log it in the month it is due (Overheads &amp; Maintenance).", "<strong>FYI — your baristas:</strong> your red box also lists barista tasks that are <strong>not done yet</strong>. Follow up with the person named. A line disappears when they do the task."]},
+        {"type": "bullets", "items": ["<strong>Everything a barista does</strong> on your own shifts, plus the tasks below.", "<strong>Weekly schedule:</strong> the Operations Manager prepares it and owes the Friday noon deadline. You can still view and edit it.", "<strong>Maadi cash deposit:</strong> every week, by Thursday. Reminder from Tuesday.", "<strong>Month end:</strong> count the stock at each open branch (missing count = ½ day), and on the last day deposit all the Maadi drawer cash and bank the petty cash.", "<strong>Maintenance and pest control:</strong> log it in the month it is due (Overheads &amp; Maintenance).", "<strong>FYI — your baristas:</strong> your red box also lists barista tasks that are <strong>not done yet</strong>. Follow up with the person named. A line disappears when they do the task."]},
       ],
       ar_content: [
         {"type": "para", "text": "اقرأ هذا أولاً. يوضح المطلوب منك ومتى وكيف يذكّرك التطبيق."},
@@ -26139,8 +26159,10 @@ routes.handbook = function (u) {
         {"type": "bullets", "items": ["<strong>مربع أحمر أعلى كل شاشة</strong> يقول لك ما هو المطلوب. اضغط على أي سطر لفتح شاشته.", "<strong>✅ أؤكد أني شفت التذكيرات</strong> معناه فقط أنك قرأت. <strong>لا</strong> يُنجز المهمة ولا يلغي الخصم.", "يظل المربع حتى تؤكد، حتى بعد الموعد (لمدة تصل إلى ٧ أيام). <strong>✓ تم</strong> معناها أن المهمة خلصت؛ أكّد لمسح السطر.", "أسبوع الجدول من <strong>السبت إلى الجمعة</strong>.", "لو فرعك محدد <strong>مغلق</strong> في الجدول الأسبوعي، لا تصلك تذكيرات ولا خصومات عنه."]},
         {"type": "subheader", "text": "البريستا: كل شيفت"},
         {"type": "bullets", "items": ["<strong>١. سجّل حضورك</strong> على كاشير Counterpoint قبل بداية الشيفت. التطبيق يتحقق بنفسه. التأخير حتى ١٠ دقائق مسموح؛ بعدها يوجد خصم، وعدم تسجيل الحضور نهائيًا = خصم ٣ أيام.", "<strong>٢. سجل الهدر</strong> قبل أن تمشي. لا يوجد هدر؟ اضغط <strong>لا هدر</strong>.", "<strong>٣. سجل النظافة</strong> بصورة لقائمة التحقق.", "<strong>٤. إغلاق الشيفت</strong> لو أنت في آخر شيفت في اليوم.", "سجل هدر أو نظافة ناقص = <strong>ربع يوم</strong>. الهدر على آخر شيفت، والنظافة على من فتح الصباح.", "<strong>مرة كل شهر:</strong> حل اختبار التدريب عند ظهوره."]},
+        {"type": "subheader", "text": "مدير التشغيل"},
+        {"type": "bullets", "items": ["بيدير الفروع وبيرجع للمالك. <strong>الجدول الأسبوعي</strong> على التطبيق قبل الجمعة ١٢ الضهر (لو فضل فاضي: نصف يوم، وبيظهر تنبيه أحمر من الأربعاء)، والموافقة على الإجازات أو رفضها، وتسجيل الخصومات بسببها.", "بيراجع الهدر وإغلاق الشيفت والمشتريات والعهدة وتنبيهات النواقص، وبيطابق الكاش مع السيستم كل أسبوع، وبيصدر اختبار الشهر.", "أسعار الموردين وتكلفة المشروبات والأرباح والمرتبات ودفتر البنك مقفولين لحد ما المالك يفتحهم."]},
         {"type": "subheader", "text": "رئيس البريستا: مهام إضافية"},
-        {"type": "bullets", "items": ["<strong>كل ما يفعله البريستا</strong> في شيفتاتك، بالإضافة إلى المهام التالية.", "<strong>الجدول الأسبوعي: قبل الجمعة ١٢ ظهرًا</strong> للأسبوع الذي يبدأ اليوم التالي. يظهر <strong>تنبيه أحمر كبير</strong> من الأربعاء ولا يختفي إلا بإدخال الجدول. لو ظل فارغًا ظهر الجمعة = <strong>نصف يوم</strong>.", "<strong>إيداع نقدية المعادي:</strong> كل أسبوع قبل الخميس. التذكير من الثلاثاء.", "<strong>نهاية الشهر:</strong> جرد كل فرع مفتوح (جرد ناقص = نصف يوم)، وفي آخر يوم أودِع كل نقدية درج المعادي والعهدة.",
+        {"type": "bullets", "items": ["<strong>كل ما يفعله البريستا</strong> في شيفتاتك، بالإضافة إلى المهام التالية.", "<strong>الجدول الأسبوعي:</strong> مدير التشغيل هو اللي بيعمله ومسؤول عن موعد الجمعة ١٢ الضهر. تقدر تشوفه وتعدّل فيه.", "<strong>إيداع نقدية المعادي:</strong> كل أسبوع قبل الخميس. التذكير من الثلاثاء.", "<strong>نهاية الشهر:</strong> جرد كل فرع مفتوح (جرد ناقص = نصف يوم)، وفي آخر يوم أودِع كل نقدية درج المعادي والعهدة.",
         "<strong>تطابق الجرد:</strong> يقارن التطبيق جرد نهاية الشهر بالمتوقع. أي صنف مختلف بأكثر من 5% وبأكثر من 50 جنيه يرسل تحذيرًا لك وللمالك بالبريد، و<strong>نصف يوم</strong> بعد موافقة المالك. سجّل كل المشتريات والهدر أولاً بأول.", "<strong>الصيانة ومكافحة الحشرات:</strong> سجّلها في شهر استحقاقها (المصروفات والصيانة).", "<strong>للعلم — البريستا:</strong> مربعك الأحمر يعرض أيضًا مهام البريستا التي <strong>لم تُنجز بعد</strong>. تابع مع الشخص المذكور. يختفي السطر عندما ينفّذ المهمة."]},
       ]
     },
@@ -26504,7 +26526,7 @@ routes.handbook = function (u) {
         { type: "para", text: "Every deduction is a share of one day's pay: monthly salary ÷ 30. Most are applied automatically by the app; the rest are logged by the owner or head barista on the Penalties screen. Every penalty appears in your My HR view with its date and reason." },
         { type: "subheader", text: "⭐ Head Barista — the penalties that also apply to YOU" },
         { type: "para", text: "<strong>The head barista automatically acts as Schedule Manager, Inventory Manager and Cash Manager, so on top of every rule below that applies to all baristas, these deductions are yours:</strong>" },
-        { type: "bullets", items: ["<strong>Weekly schedule not submitted</strong> for a branch you run: schedule weeks run Saturday to Friday and are due by <strong>Friday noon</strong> before they start. A week still empty then: <strong>½ day</strong>. A red banner on every screen warns you from Wednesday.", "<strong>Inventory not updated</strong> — no inventory snapshot for the last day of the month: <strong>½ day</strong> (checked at the End-of-Month Check).", "<strong>Maadi cash deposit</strong>: you get a reminder every Thursday — no salary penalty if it is missed.", "Missing stamps, missing waste logs and missing cleaning logs on your own shifts: same deductions as every barista.", "Your leadership results also count inside your own Leadership KPI (Section 12)."] },
+        { type: "bullets", items: ["<strong>Weekly schedule not submitted</strong> (Operations Manager): schedule weeks run Saturday to Friday and are due by <strong>Friday noon</strong> before they start. A week still empty then: <strong>½ day</strong>. A red banner on every screen warns you from Wednesday.", "<strong>Inventory not updated</strong> — no inventory snapshot for the last day of the month: <strong>½ day</strong> (checked at the End-of-Month Check).", "<strong>Maadi cash deposit</strong>: you get a reminder every Thursday — no salary penalty if it is missed.", "Missing stamps, missing waste logs and missing cleaning logs on your own shifts: same deductions as every barista.", "Your leadership results also count inside your own Leadership KPI (Section 12)."] },
         { type: "subheader", text: "The deduction sizes" },
         { type: "bullets", items: ["¼ day = a quarter of one day's pay.", "½ day = half a day's pay.", "1 day = one full day's pay.", "2 days / 3 days = two or three days' pay (3 days is a \"no show\")."] },
         { type: "subheader", text: "1. Lateness (automatic, from your stamp)" },
@@ -26518,7 +26540,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "5. Conduct (logged by the owner / head barista)" },
         { type: "bullets", items: ["Not following the rules, or not updating the app/site as required: ½ day.", "Hygiene or uniform violation: ½ day.", "A no show logged by hand rather than by the automatic check: 3 days.", "From your 2nd conduct penalty in a month, every further conduct penalty that month is doubled."] },
         { type: "subheader", text: "6. Schedule and leadership duties" },
-        { type: "bullets", items: ["Head barista: weekly schedule (Saturday to Friday) not submitted by Friday noon for a branch they run: ½ day.", "Budget & Inventory Manager: inventory not updated at month end: ½ day.", "Head barista (or store manager): the month-end count does not match the logged data: ½ day, once per month-end, after the owner approves it. A mismatch is an item off by more than 5% and more than 50 LE at cost from what is expected (previous count + purchases − waste − sales).", "Rostering rule: a barista cannot be put on the same day and shift at two branches."] },
+        { type: "bullets", items: ["Operations manager: weekly schedule (Saturday to Friday) not submitted by Friday noon for an open branch: ½ day.", "Budget & Inventory Manager: inventory not updated at month end: ½ day.", "Head barista (or operations manager): the month-end count does not match the logged data: ½ day, once per month-end, after the owner approves it. A mismatch is an item off by more than 5% and more than 50 LE at cost from what is expected (previous count + purchases − waste − sales).", "Rostering rule: a barista cannot be put on the same day and shift at two branches."] },
         { type: "subheader", text: "Task reminders (barista and head barista)" },
         { type: "para", text: "See section 0, <strong>New here?</strong>, for how the red reminders work. Confirming a reminder does not complete the task." },
         { type: "subheader", text: "7. KPI effects (separate from pay)" },
@@ -26534,7 +26556,7 @@ routes.handbook = function (u) {
         { type: "para", text: "راجع القسم 0 <strong>جديد هنا؟</strong> لمعرفة كيف تعمل التذكيرات الحمراء. تأكيد التذكير لا يُنهي المهمة." },
         { type: "subheader", text: "⭐ رئيس البريستا — الخصومات التي تنطبق عليك أنت أيضاً" },
         { type: "para", text: "<strong>يعمل رئيس البريستا تلقائياً كمدير الجدول ومدير المخزون ومدير النقدية، لذلك إضافة إلى كل القواعد أدناه التي تنطبق على جميع الباريستا، هذه الخصومات عليك:</strong>" },
-        { type: "bullets", items: ["<strong>عدم تقديم الجدول الأسبوعي</strong> لفرع تديره: الأسبوع من السبت إلى الجمعة ويجب إرساله قبل <strong>الجمعة ١٢ ظهرًا</strong> قبل بدايته. إن ظل فارغًا: <strong>نصف يوم</strong>. يظهر تنبيه أحمر على كل شاشة من الأربعاء.", "<strong>عدم تحديث المخزون</strong> — لا يوجد جرد مخزون لآخر يوم من الشهر: <strong>نصف يوم</strong> (يُفحص في الفحص الشهري).", "<strong>عدم تسجيل إيداع المعادي</strong> للأسبوع قبل نهاية يوم الجمعة (يصلك تذكير كل خميس): <strong>ربع يوم</strong> عن كل أسبوع فائت.", "البصمات المفقودة وسجلات الهدر والنظافة المفقودة في شيفتاتك: نفس خصومات كل البريستا.", "نتائجك القيادية تُحتسب أيضاً داخل مؤشر القيادة الخاص بك (القسم 12)."] },
+        { type: "bullets", items: ["<strong>عدم تقديم الجدول الأسبوعي</strong> (مدير التشغيل): الأسبوع من السبت إلى الجمعة ويجب إرساله قبل <strong>الجمعة ١٢ ظهرًا</strong> قبل بدايته. إن ظل فارغًا: <strong>نصف يوم</strong>. يظهر تنبيه أحمر على كل شاشة من الأربعاء.", "<strong>عدم تحديث المخزون</strong> — لا يوجد جرد مخزون لآخر يوم من الشهر: <strong>نصف يوم</strong> (يُفحص في الفحص الشهري).", "<strong>عدم تسجيل إيداع المعادي</strong> للأسبوع قبل نهاية يوم الجمعة (يصلك تذكير كل خميس): <strong>ربع يوم</strong> عن كل أسبوع فائت.", "البصمات المفقودة وسجلات الهدر والنظافة المفقودة في شيفتاتك: نفس خصومات كل البريستا.", "نتائجك القيادية تُحتسب أيضاً داخل مؤشر القيادة الخاص بك (القسم 12)."] },
         { type: "subheader", text: "أحجام الخصم" },
         { type: "bullets", items: ["ربع يوم = ربع أجر يوم واحد.", "نصف يوم = نصف أجر يوم.", "يوم = أجر يوم كامل.", "يومان / 3 أيام = أجر يومين أو ثلاثة (3 أيام = غياب no show)."] },
         { type: "subheader", text: "1. التأخير (تلقائي من بصمتك)" },
@@ -26548,7 +26570,7 @@ routes.handbook = function (u) {
         { type: "subheader", text: "5. السلوك (يسجّله المالك / رئيس البريستا)" },
         { type: "bullets", items: ["عدم الالتزام بالقواعد أو عدم تحديث التطبيق/الموقع كما هو مطلوب: نصف يوم.", "مخالفة النظافة الشخصية أو الزي الموحد: نصف يوم.", "غياب مُسجَّل يدوياً وليس عبر الفحص التلقائي: 3 أيام.", "من خصم السلوك الثاني في الشهر، يُضاعَف كل خصم سلوك لاحق في ذلك الشهر."] },
         { type: "subheader", text: "6. مهام الجدول والقيادة" },
-        { type: "bullets", items: ["رئيس البريستا: عدم تقديم الجدول الأسبوعي (السبت–الجمعة) لفرع يديره قبل الجمعة ١٢ ظهرًا: نصف يوم.", "مدير الميزانية والمخزون: عدم تحديث المخزون في نهاية الشهر: نصف يوم.", "دور حالة النقد: عدم تسجيل إيداع المعادي الأسبوعي: ربع يوم.", "رئيس البريستا (أو مدير الفرع): جرد نهاية الشهر لا يطابق البيانات المسجّلة: نصف يوم مرة واحدة لكل نهاية شهر، بعد موافقة المالك. الفرق = صنف يختلف بأكثر من 5% وبأكثر من 50 جنيه بالتكلفة عن المتوقع (الجرد السابق + المشتريات − الهدر − المبيعات).", "قاعدة الجدول: لا يمكن وضع باريستا في نفس اليوم والشيفت في فرعين."] },
+        { type: "bullets", items: ["مدير التشغيل: عدم تقديم الجدول الأسبوعي (السبت–الجمعة) لفرع مفتوح قبل الجمعة ١٢ ظهرًا: نصف يوم.", "مدير الميزانية والمخزون: عدم تحديث المخزون في نهاية الشهر: نصف يوم.", "دور حالة النقد: عدم تسجيل إيداع المعادي الأسبوعي: ربع يوم.", "رئيس البريستا (أو مدير الفرع): جرد نهاية الشهر لا يطابق البيانات المسجّلة: نصف يوم مرة واحدة لكل نهاية شهر، بعد موافقة المالك. الفرق = صنف يختلف بأكثر من 5% وبأكثر من 50 جنيه بالتكلفة عن المتوقع (الجرد السابق + المشتريات − الهدر − المبيعات).", "قاعدة الجدول: لا يمكن وضع باريستا في نفس اليوم والشيفت في فرعين."] },
         { type: "subheader", text: "7. تأثيرات مؤشرات الأداء (منفصلة عن الراتب)" },
         { type: "para", text: "إلى جانب خصم الراتب، يتحرك مؤشر الانضباط مع كل يوم عمل، ويُحسب من أول تسجيل حضور لك على Counterpoint في اليوم (مبكر 15–30 دقيقة +5، أكثر من 30 دقيقة +10، متأخر 11–120 دقيقة −20، أكثر −50، بدون تسجيل حضور −100، تغطية شيفت زميل +50؛ اليوم الذي بقيت فيه مسجّلاً من اليوم السابق لا يُحتسب)، ويكلّف اليوم بدون إدخال هدر نقاطاً من مؤشر ضبط الهدر. راجع القسمين 9 و12." },
         { type: "subheader", text: "إذا كنت ترى أن الخصم خاطئ" },
@@ -27752,7 +27774,7 @@ routes.app_guide = function (u) {
       ar_title: "رئيس البريستا: مهامك الإضافية",
       en_steps: [
         "<strong>Everything a barista does</strong> on your own shifts, plus the tasks below.",
-        "<strong>Weekly schedule: by Friday noon</strong> for the week starting the next day. A <strong>large red banner</strong> appears from Wednesday and only goes away when the schedule is in. Still empty at Friday noon = <strong>½ day</strong>.",
+        "<strong>Weekly schedule:</strong> the Operations Manager prepares it and owes the Friday noon deadline. You can still view and edit it.",
         "<strong>Maadi cash deposit:</strong> every week, by Thursday. Reminder from Tuesday.",
         "<strong>Month end:</strong> count the stock at each open branch (missing count = ½ day), and on the last day deposit all the Maadi drawer cash and bank the petty cash.",
         "<strong>Count must match:</strong> the app compares the month-end count with the expected stock. Any item off by more than 5% and more than 50 LE emails a warning to you and the owner, and costs <strong>½ day</strong> once the owner approves it. Log every purchase and waste entry as it happens.",
@@ -27761,7 +27783,7 @@ routes.app_guide = function (u) {
       ],
       ar_steps: [
         "<strong>كل ما يفعله البريستا</strong> في شيفتاتك، بالإضافة إلى المهام التالية.",
-        "<strong>الجدول الأسبوعي: قبل الجمعة ١٢ ظهرًا</strong> للأسبوع الذي يبدأ اليوم التالي. يظهر <strong>تنبيه أحمر كبير</strong> من الأربعاء ولا يختفي إلا بإدخال الجدول. لو ظل فارغًا ظهر الجمعة = <strong>نصف يوم</strong>.",
+        "<strong>الجدول الأسبوعي:</strong> مدير التشغيل هو اللي بيعمله ومسؤول عن موعد الجمعة ١٢ الضهر. تقدر تشوفه وتعدّل فيه.",
         "<strong>إيداع نقدية المعادي:</strong> كل أسبوع قبل الخميس. التذكير من الثلاثاء.",
         "<strong>نهاية الشهر:</strong> جرد كل فرع مفتوح (جرد ناقص = نصف يوم)، وفي آخر يوم أودِع كل نقدية درج المعادي والعهدة.",
         "<strong>تطابق الجرد:</strong> يقارن التطبيق جرد نهاية الشهر بالمتوقع. أي صنف مختلف بأكثر من 5% وبأكثر من 50 جنيه يرسل تحذيرًا لك وللمالك بالبريد، و<strong>نصف يوم</strong> بعد موافقة المالك. سجّل كل المشتريات والهدر أولاً بأول.",
@@ -27876,7 +27898,7 @@ routes.app_guide = function (u) {
       en_steps: [
         "Tap <strong>Weekly Schedule</strong> to see your shifts for the week.",
         "A week on screen runs <strong>Saturday to Friday</strong>. Picking any date opens the week that starts on the Saturday before it.",
-        "<strong>Head barista:</strong> submit the coming week by <strong>Friday morning (before 12:00)</strong>. A large red banner shows from Wednesday and stays until the schedule is in.",
+        "<strong>Operations manager:</strong> submit the coming week by <strong>Friday morning (before 12:00)</strong>. A large red banner shows from Wednesday and stays until the schedule is in.",
         "The schedule shows three tabs: <strong>Maadi</strong>, <strong>OX</strong>, and <strong>Coffee Beats Events</strong> — side by side, day by day.",
         "The <strong>Events tab</strong> pulls live from the Coffee Beats Events Google Calendar. Only days with events appear. An events shift earns an automatic <strong>events bonus</strong> added to your overtime. Events from Special Dates also get a row under the roster: pick a barista, edit their <strong>pay for that day</strong>, or tap <strong>➕ External barista</strong> to add an outside barista with a day rate.",
         "You can see who's working the morning and night shifts each day.",
@@ -27886,7 +27908,7 @@ routes.app_guide = function (u) {
       ar_steps: [
         "اضغط على <strong>الجدول الأسبوعي</strong> لمعرفة شيفتاتك خلال الأسبوع.",
         "الأسبوع على الشاشة من <strong>السبت إلى الجمعة</strong>. اختيار أي تاريخ يفتح الأسبوع الذي يبدأ من السبت السابق له.",
-        "<strong>رئيس البريستا:</strong> أرسل جدول الأسبوع القادم قبل <strong>صباح الجمعة (قبل ١٢ ظهرًا)</strong>. يظهر تنبيه أحمر كبير من الأربعاء ويظل حتى يُرسل الجدول.",
+        "<strong>مدير التشغيل:</strong> أرسل جدول الأسبوع القادم قبل <strong>صباح الجمعة (قبل ١٢ ظهرًا)</strong>. يظهر تنبيه أحمر كبير من الأربعاء ويظل حتى يُرسل الجدول.",
         "الجدول يُظهر ثلاثة تبويبات: <strong>المعادي</strong>، <strong>OX</strong>، و<strong>Coffee Beats Events</strong> — جنباً إلى جنب، يوماً بيوم.",
         "تبويب <strong>الفعاليات</strong> يسحب البيانات مباشرةً من تقويم Google الخاص بالفعاليات. تظهر فقط أيام الفعاليات. تُضيف شيفت الفعاليات <strong>بونص تلقائي</strong> إلى الأوفر تايم. الفعاليات المضافة كتواريخ خاصة تظهر أيضاً تحت الجدول: اختر باريستا وعدّل <strong>أجره لهذا اليوم</strong>، أو اضغط <strong>➕ بريستا خارجي</strong> لإضافة باريستا من الخارج بأجر يومي.",
         "يمكنك رؤية من يعمل في الشيفت الصباحي والليلي كل يوم.",
@@ -28713,11 +28735,11 @@ routes.app_guide = function (u) {
       ar: { who: "أنت رئيس بريستا.", intro: "تفعل كل ما يفعله البريستا، بالإضافة إلى أموال الفرع والمخزون والجدول والإشراف على الرواتب. إذا كنت نشطاً هذا الشهر فأنت تحمل الدورين القياديين تلقائياً." },
       duties: {
         en: ["<strong>All barista shift duties</strong> (clock in, waste, cleaning, restock, shift close).",
-             "<strong>Weekly:</strong> roster in by Friday noon · log the Maadi ATM deposit · review petty cash and its monthly spending.",
+             "<strong>Weekly:</strong> log the Maadi ATM deposit · review petty cash and its monthly spending.",
              "<strong>Monthly:</strong> submit the end-of-month Inventory Count · review Staff HR before payroll · run the Leadership End-of-Month Check · <strong>on the last day, deposit ALL the Maadi drawer cash and bank the petty cash so both are 0</strong>.",
              "<strong>Ongoing:</strong> approve leave, enter penalties, keep menu costs and supplier data current."],
         ar: ["<strong>كل واجبات شيفت البريستا</strong> (تسجيل الحضور، هدر، نظافة، إعادة طلب، إغلاق شيفت).",
-             "<strong>أسبوعياً:</strong> الجدول قبل الجمعة ١٢ ظهرًا · تسجيل إيداع الصراف بالمعادي · مراجعة النثرية ومصروفها الشهري.",
+             "<strong>أسبوعياً:</strong> تسجيل إيداع الصراف بالمعادي · مراجعة النثرية ومصروفها الشهري.",
              "<strong>شهرياً:</strong> تقديم جرد نهاية الشهر · مراجعة الموارد البشرية قبل الرواتب · تشغيل فحص نهاية الشهر القيادي · <strong>في آخر يوم: أودِع كل نقدية درج المعادي وأودِع العهدة في البنك ليصبح الاثنان صفرًا</strong>.",
              "<strong>مستمر:</strong> اعتماد الإجازات، إدخال العقوبات، تحديث تكاليف المنيو وبيانات الموردين."],
       },
@@ -28732,14 +28754,22 @@ routes.app_guide = function (u) {
         "Key Rules — Must Follow"],
     },
     manager: {
-      en: { who: "You are a Manager (OX support).", intro: "A light account: your profile, the handbook, leave and messages. You don't run shift or money screens." },
-      ar: { who: "أنت مدير (دعم OX).", intro: "حساب محدود: ملفك، الدليل، الإجازات والرسائل. لا تدير شاشات الشيفت أو الأموال." },
+      en: { who: "You are the Operations Manager.", intro: "You run the branches: schedule, leave, penalties, daily logs, cash and stock checks, and the monthly training test." },
+      ar: { who: "أنت مدير التشغيل.", intro: "بتدير الفروع: الجدول، الإجازات، الخصومات، التسجيل اليومي، مراجعة الكاش والمخزون، واختبار الشهر." },
       duties: {
-        en: ["Keep your My ID and Emergency Contact current.", "Use the Barista Handbook as the operations reference.", "Submit leave requests in advance.", "Raise anything for attention through Suggestions & Complaints."],
-        ar: ["حافظ على تحديث هويتي وجهة الطوارئ.", "استخدم دليل البريستا كمرجع تشغيلي.", "قدّم طلبات الإجازة مسبقاً.", "ارفع أي ملاحظة عبر الاقتراحات والشكاوى."],
+        en: ["<strong>Daily:</strong> check restock alerts, waste, shift close and petty cash receipts.",
+             "<strong>Weekly:</strong> roster in by Friday noon · match cash with the system · recount 5 items.",
+             "<strong>Monthly:</strong> end-of-month Inventory Count · review leave and penalties before the 26th · issue the training test.",
+             "<strong>As it happens:</strong> approve or refuse leave, record penalties with the reason."],
+        ar: ["<strong>كل يوم:</strong> مراجعة تنبيهات النواقص والهدر وإغلاق الشيفت وإيصالات العهدة.",
+             "<strong>كل أسبوع:</strong> الجدول قبل الجمعة ١٢ الضهر · مطابقة الكاش مع السيستم · إعادة عد ٥ أصناف.",
+             "<strong>كل شهر:</strong> جرد آخر الشهر · مراجعة الإجازات والخصومات قبل يوم ٢٦ · إصدار اختبار الشهر.",
+             "<strong>وقت ما يحصل:</strong> الموافقة على الإجازات أو رفضها، وتسجيل الخصومات بسببها."],
       },
-      screens: ["Signing In", "Barista Handbook", "Request Leave", "My HR", "My ID",
-        "Notifications & Alerts", "Suggestions & Complaints"],
+      screens: ["Signing In", "Record Waste", "Cleaning Log", "Restock Alerts & Supplier Orders", "Shift Close", "Weekly Schedule", "Barista Handbook",
+        "Inventory Count (Stock Take)", "Record Purchase", "Event Stock Usage", "Petty Cash", "Maadi Deposits", "Penalties",
+        "Training Quiz Dashboard", "Request Leave", "KPI Scorecard", "My HR", "My ID", "Notifications & Alerts", "Suggestions & Complaints", "Leaderboard",
+        "Key Rules — Must Follow"],
     },
     helper: {
       en: { who: "You are a Helper (OX support).", intro: "A light account: sign in, read the handbook, check notifications, send a suggestion." },
@@ -30286,7 +30316,7 @@ routes.scorecard = function(u) {
   wrap.appendChild(diveCard);
 
   // ── Manual monthly score entry ──────────────────────────────────────────────
-  if (u.role === "owner" || u.role === "head_barista") {
+  if (u.role === "owner" || isLead(u)) {
     const manCard = el("div",{class:"card",style:{marginTop:"12px"}});
     manCard.appendChild(el("div",{style:{fontWeight:"700",fontSize:"14px",marginBottom:"4px"}},"✏️ Enter Monthly Manual Scores"));
     manCard.appendChild(el("div",{class:"muted small",style:{marginBottom:"10px"}},
@@ -30937,7 +30967,7 @@ routes.staff_hr = function(u) {
   const wrap = el("div", {});
   wrap.appendChild(header(T("Staff HR Overview","نظرة عامة على الموارد البشرية"), T("Monthly payroll, penalties, loans, KPI and leave summary. Archived staff remain visible in past months.","الرواتب الشهرية والخصومات والسلف والأداء والإجازات. الموظفون المؤرشفون يظلون ظاهرين في الأشهر السابقة.")));
 
-  if (!["owner", "accountant", "head_barista"].includes(u.role)) {
+  if (!["owner", "accountant", "head_barista","manager"].includes(u.role)) {
     wrap.appendChild(el("div", { class: "card" }, "Access restricted."));
     wrap.appendChild(btnBack());
     return wrap;
