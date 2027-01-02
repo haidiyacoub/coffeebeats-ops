@@ -352,6 +352,20 @@ async function _headBaristaEmail() {
     return e || null;
   } catch (e) { console.warn("head barista email lookup failed", e); return null; }
 }
+// The operations manager owes the weekly schedule, so a missing one is also sent to them (own short email).
+async function _emailScheduleMissing(problems, today) {
+  const lines = problems.filter(p => p.key.startsWith("roster:"));
+  if (!lines.length) return;
+  const d = await getDb().collection("state").doc("config").get();
+  const to = d.exists ? ((d.data().settings || {}).ops_manager_email || "").trim() : "";
+  if (!to) return;
+  const transporter = nodemailer.createTransport({ service: "gmail", auth: { user: GMAIL_USER.value(), pass: GMAIL_PASS.value() } });
+  await transporter.sendMail({
+    from: `"Coffee Beats" <${GMAIL_USER.value()}>`, to,
+    subject: `🚨 Weekly schedule not updated — ${today}`,
+    text: lines.map(p => `❌ ${p.text}`).join("\n"),
+  });
+}
 const PENALTY_NOTE = "\n\n⚠ Missing items will result in penalties.";
 
 async function _sendEmail(subject, text, { urgent = false, toHeadBarista = false, penaltyNote = true } = {}) {
@@ -943,6 +957,8 @@ async function _runComplianceCheck({ checkCloses }) {
   const lines = [`Coffee Beats — missing items for ${today}`, "", ...fresh.map(p => `❌ ${p.text}`), "",
                  "A missing stamp means no one signed in; a missing shift close means that day's takings are unrecorded; a missing waste log means nobody confirmed waste (log \"No waste\" if there was none)."];
   await _sendEmail(`🚨 URGENT: ${fresh.length} missing — ${today}`, lines.join("\n"), { urgent: true, toHeadBarista: true });
+  // a failure here must not stop the flag being written below, or the main alert would repeat
+  await _emailScheduleMissing(fresh, today).catch(e => console.warn("ops manager schedule email failed", e));
   await db.collection("system_flags").doc(`daily_check_${today}`)
     .set({ reported: [...reported, ...fresh.map(p => p.key)], at: new Date().toISOString() }, { merge: true });
   console.log(`Compliance alert sent for ${today}: ${fresh.length} item(s)`);

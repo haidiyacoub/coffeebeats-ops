@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20270102-835 -->
+<!-- CB_BUILD:20270102-840 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -396,7 +396,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20270102-835";
+  var BUILD = "20270102-840";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -1711,6 +1711,7 @@ function migrateState(s) {
   s.orders              = s.orders        || []; // File 3: per-order barista attribution from "Branch orders Month Year"
   s.settings.team_code           = s.settings.team_code           || "coffeeteam2026";
   s.settings.head_barista_email  = s.settings.head_barista_email  || "";
+  s.settings.ops_manager_email   = s.settings.ops_manager_email   || "";
   s.settings.owner_email         = s.settings.owner_email         || "coffeebeats@haidiyacoub.com";
 
   // Inventory Intelligence Engine state
@@ -15153,6 +15154,8 @@ function getSalaryForMonth(uid, month) {
     const manual = Number((state.salary_config[uid] || {}).monthly_salary || 0);
     if (!manual) return calcHBBaseSalary(month);
   }
+  if (user && user.role === "manager" && !Number((state.salary_config[uid] || {}).monthly_salary || 0))
+    return opsManagerSalary(month);
   return Number((state.salary_config[uid] || {}).monthly_salary || 0);
 }
 
@@ -15563,6 +15566,7 @@ function autoApplyMissingSchedulePenalties() {
   const cu = typeof currentUser === "function" ? currentUser() : null;
   if (!state._auth || !cu || !["owner", "head_barista"].includes(cu.role)) return 0;
   if (!_pulledThisSession) return 0;
+  syncManagerPenaltyAmounts();
   const nowD = new Date();
   const thisSat = _trAdd(sundayOf(_trAdd(localISODate(nowD), 1)), -1);
   state.penalties = state.penalties || [];
@@ -15601,6 +15605,32 @@ function calcHBBaseSalary(month) {
   if (month >= lo && month <= hi) return cfg.base_salary_low  || 12000;
   if (month >= lo)                return cfg.base_salary_high || 13000;
   return cfg.base_salary_low || 12000;
+}
+
+// Operations manager salary follows the month's Coffee Beats sales at OX (tax included; Maadi not
+// counted). Bands from the signed offer (2026-12-29): under 100k → 10,000 (part time; the offer starts
+// at 60k and Haïdi pays 10,000 below it too) · 100k → 15,000 · above 100k → 21,000 (full time).
+function opsManagerSales(month) {
+  return (state.sales || []).filter(s => canonBranch(s.branch) === "ox" && (s.date || "").slice(0,7) === month
+    && !isOxNotSold(s.category, s.item)).reduce((sum, s) => sum + (Number(s.net_sales) || 0), 0);
+}
+function opsManagerSalary(month) {
+  const sales = opsManagerSales(month);
+  return sales > 100000 ? 21000 : sales >= 100000 ? 15000 : 10000;
+}
+// A half/full day is recorded before the month's sales are complete: keep its amount on the current band.
+function syncManagerPenaltyAmounts() {
+  const managers = new Set((state.users || []).filter(x => x.role === "manager").map(x => x.id));
+  let changed = 0;
+  for (const p of state.penalties || []) {
+    const k = PENALTY_KINDS.find(x => x.value === p.kind);
+    if (!managers.has(p.user_id) || !k || k.days == null) continue;
+    const month = p.month || (p.date || "").slice(0, 7);
+    const amount = penaltyAmount(p.kind, getSalaryForMonth(p.user_id, month));
+    if (amount !== p.amount) { p.amount = amount; p.last_edited_at = now(); changed++; }
+  }
+  if (changed) saveState();
+  return changed;
 }
 
 // Returns { maadi: number, zawya: number, total: number, breakdown: [...] }
@@ -22294,11 +22324,15 @@ routes.settings = function (u) {
   leaveEmail.appendChild(el("label", {}, "Owner email (CC:) — kept in the loop on all leave requests"));
   const ownerEmailIn = el("input", { type: "email", value: state.settings.owner_email || "coffeebeats@haidiyacoub.com", placeholder: "coffeebeats@haidiyacoub.com" });
   leaveEmail.appendChild(ownerEmailIn);
+  leaveEmail.appendChild(el("label", {}, "Operations manager email — also told when the weekly schedule is missing"));
+  const opsEmailIn = el("input", { type: "email", value: state.settings.ops_manager_email || "", placeholder: "manager@example.com" });
+  leaveEmail.appendChild(opsEmailIn);
   leaveEmail.appendChild(el("button", {
     class: "btn secondary",
     style: { marginTop: "10px" },
     onClick: () => {
       state.settings.head_barista_email = hbEmailIn.value.trim();
+      state.settings.ops_manager_email  = opsEmailIn.value.trim();
       state.settings.owner_email        = ownerEmailIn.value.trim() || "coffeebeats@haidiyacoub.com";
       saveState({ immediate: true });
       toast("Leave email settings saved ✓");
