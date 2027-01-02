@@ -28,10 +28,10 @@ service cloud.firestore {
       allow write: if false;
     }
 
-    // Public staff directory — name/role/branches only, used by the login screen
-    // No PIN hashes or sensitive data here
+    // Staff directory — name/role/branches only, no PIN hashes or sensitive data. Signed-in staff only:
+    // the login screen gets it from the signInList function, which checks the team access code.
     match /staff_public/{uid} {
-      allow read:  if true;
+      allow read:  if isStaff();
       allow write: if false; // managed exclusively via Cloud Functions
     }
 

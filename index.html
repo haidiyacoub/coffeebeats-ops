@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20270102-840 -->
+<!-- CB_BUILD:20270102-849 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -349,31 +349,9 @@
   .ph-status.error { background: var(--bad); }
   @keyframes ph-pulse { from { opacity: .4; } to { opacity: 1; } }
   /* ── Site gate ─────────────────────────────────────────────── */
-  #gate-overlay {
-    position: fixed; inset: 0; background: var(--bg);
-    display: flex; flex-direction: column; align-items: center; justify-content: center;
-    z-index: 9999; padding: 32px 24px;
-  }
-  #gate-overlay .gate-logo { height: 60px; margin-bottom: 28px; }
-  #gate-overlay .gate-title { font-size: 20px; font-weight: 700; margin-bottom: 6px; text-align: center; }
-  #gate-overlay .gate-sub { font-size: 13px; color: var(--ink-dim); margin-bottom: 28px; text-align: center; }
-  #gate-overlay .gate-box { width: 100%; max-width: 340px; }
-  #gate-overlay .gate-input {
-    font-size: 18px; text-align: center; letter-spacing: 3px;
-    padding: 16px; border-radius: 14px; border: 2px solid var(--border);
-    background: var(--surface); width: 100%; margin-bottom: 12px;
-    font-family: inherit; color: var(--ink);
-    transition: border-color .2s;
-  }
-  #gate-overlay .gate-input:focus { border-color: var(--accent); outline: none; }
-  #gate-overlay .gate-input.shake {
-    animation: gate-shake .35s ease;
-    border-color: var(--bad);
-  }
   @keyframes gate-shake {
     0%,100%{transform:translateX(0)} 20%{transform:translateX(-8px)} 60%{transform:translateX(8px)}
   }
-  #gate-overlay .gate-err { color: var(--bad); font-size: 13px; text-align: center; margin-bottom: 10px; min-height: 18px; }
   .drive-badge {
     position: absolute; bottom: 5px; left: 5px;
     background: var(--ok); color: #fff; font-size: 9px;
@@ -396,7 +374,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20270102-840";
+  var BUILD = "20270102-849";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -1083,100 +1061,6 @@ const CloudPhoto = (() => {
   return { isConfigured, uploadPhoto, cloudName: () => "firebase" };
 })();
 
-// ─── Site access gate ────────────────────────────────────────
-// Sits in front of the PIN login. Anyone visiting the URL must enter the
-// team access code first. Code is set in Settings (owner only).
-// Auth is remembered in localStorage for 7 days.
-const Gate = (() => {
-  const KEY = "cb_gate_auth";
-  const TTL = 7 * 24 * 60 * 60 * 1000; // 7 days in ms
-
-  function isUnlocked() {
-    try {
-      const raw = localStorage.getItem(KEY);
-      if (!raw) return false;
-      const { ts } = JSON.parse(raw);
-      return (Date.now() - ts) < TTL;
-    } catch { return false; }
-  }
-
-  function unlock() {
-    localStorage.setItem(KEY, JSON.stringify({ ts: Date.now() }));
-  }
-
-  function lock() {
-    localStorage.removeItem(KEY);
-  }
-
-  function check(inputCode, correctCode) {
-    // Case-insensitive, trim whitespace
-    return inputCode.trim().toLowerCase() === (correctCode || "").trim().toLowerCase();
-  }
-
-  function show(correctCode, onUnlock) {
-    // Remove any existing overlay
-    const existing = document.getElementById("gate-overlay");
-    if (existing) existing.remove();
-
-    const overlay = document.createElement("div");
-    overlay.id = "gate-overlay";
-
-    // Logo
-    const logo = document.createElement("img");
-    logo.className = "gate-logo";
-    logo.src = CB_LOGO_SRC;
-    logo.alt = "Coffee Beats";
-    overlay.appendChild(logo);
-
-    overlay.appendChild(Object.assign(document.createElement("div"), { className: "gate-title", textContent: "Coffee Beats — Team Portal" }));
-    overlay.appendChild(Object.assign(document.createElement("div"), { className: "gate-sub", textContent: "Enter your team access code to continue." }));
-
-    const box = document.createElement("div");
-    box.className = "gate-box";
-
-    const inp = document.createElement("input");
-    inp.className = "gate-input";
-    inp.type = "password";
-    inp.placeholder = "• • • • • •";
-    inp.autocomplete = "off";
-    inp.setAttribute("autocapitalize", "none");
-    box.appendChild(inp);
-
-    const err = document.createElement("div");
-    err.className = "gate-err";
-    box.appendChild(err);
-
-    const btn = document.createElement("button");
-    btn.className = "btn";
-    btn.style.cssText = "width:100%;font-size:16px;";
-    btn.textContent = "Enter";
-    box.appendChild(btn);
-
-    overlay.appendChild(box);
-    document.body.appendChild(overlay);
-    setTimeout(() => inp.focus(), 100);
-
-    function attempt() {
-      if (check(inp.value, correctCode)) {
-        unlock();
-        overlay.style.transition = "opacity .3s";
-        overlay.style.opacity = "0";
-        setTimeout(() => { overlay.remove(); onUnlock(); }, 300);
-      } else {
-        err.textContent = "Incorrect code — try again.";
-        inp.classList.add("shake");
-        inp.value = "";
-        setTimeout(() => inp.classList.remove("shake"), 400);
-        inp.focus();
-      }
-    }
-
-    btn.addEventListener("click", attempt);
-    inp.addEventListener("keydown", (e) => { if (e.key === "Enter") attempt(); });
-  }
-
-  return { isUnlocked, unlock, lock, show, check };
-})();
 
 // ----- state -----
 let state = null;
@@ -1244,7 +1128,7 @@ function defaultState() {
     settings: {
       currency: "EGP",
       branches: ["maadi", "zawya"],
-      team_code: "coffeeteam2026", // Site access code — change in Settings
+      team_code: "", // Team access code — set in Settings, checked by the server
     },
     session: null,
   };
@@ -1709,7 +1593,7 @@ function migrateState(s) {
   s.event_extra_revenue = s.event_extra_revenue || []; // owner-only: [{id, date, title, amount, by, by_name, at}] — manually added revenue from a Coffee Beats Events day, shown as a separate ops-only line on the P&L (never folded into Total revenue, so it doesn't create a Counterpoint-vs-ops variance)
   s.order_items         = s.order_items   || []; // File 2: per-line items from "Branch order items Month Year"
   s.orders              = s.orders        || []; // File 3: per-order barista attribution from "Branch orders Month Year"
-  s.settings.team_code           = s.settings.team_code           || "coffeeteam2026";
+  s.settings.team_code           = s.settings.team_code           || "";
   s.settings.head_barista_email  = s.settings.head_barista_email  || "";
   s.settings.ops_manager_email   = s.settings.ops_manager_email   || "";
   s.settings.owner_email         = s.settings.owner_email         || "coffeebeats@haidiyacoub.com";
@@ -7124,8 +7008,10 @@ function canAccess(routeName, u) {
   return allow.includes(routeName);
 }
 
-// Real-time listener for the sign-in page — cleaned up when a user logs in.
-let _loginPeopleUnsub = null;
+// Team access code remembered on this device (checked by the server on every sign-in).
+const TEAM_CODE_KEY = "cb_team_code";
+function readTeamCode() { try { return localStorage.getItem(TEAM_CODE_KEY) || ""; } catch (_) { return ""; } }
+function saveTeamCode(v) { try { localStorage.setItem(TEAM_CODE_KEY, String(v || "").trim()); } catch (_) {} }
 
 // ----- root render -----
 function render() {
@@ -7133,8 +7019,6 @@ function render() {
   const root = $("#app");
   root.innerHTML = "";
   if (!state._auth) { stopIdleTimer(); stopNoStampCheck(); root.appendChild(loginView()); return; }
-  // Clean up sign-in listener once someone is authenticated.
-  if (_loginPeopleUnsub) { _loginPeopleUnsub(); _loginPeopleUnsub = null; }
   const u = currentUser();
   if (!u || !u.active) { auth.signOut(); return; }
   if (["owner", "head_barista"].includes(u.role)) startNoStampCheck();
@@ -7230,6 +7114,8 @@ function loginView() {
 
   main.appendChild(el("div", { class: "banner-arch" }, "Tap your name, then enter your 4-digit PIN."));
 
+  const codeBox = el("div", { class: "card", style: { display: "none" } });
+  main.appendChild(codeBox);
   const userList = el("div", { class: "list" });
   main.appendChild(userList);
 
@@ -7256,18 +7142,31 @@ function loginView() {
     }
   }
 
-  // Real-time listener — list updates immediately when a barista is deactivated.
-  try {
-    _loginPeopleUnsub = db.collection("staff_public")
-      .where("active", "==", true)
-      .onSnapshot(snap => {
-        buildUserList(snap.docs.map(doc => ({ id: doc.id, uid: doc.id, ...doc.data() })));
-      }, () => {
-        buildUserList(staffDir.active());
-      });
-  } catch (_) {
-    buildUserList(staffDir.active());
+  // The names come from the server, which only sends them with the right team access code.
+  function askTeamCode(message) {
+    userList.innerHTML = ""; pinPad.style.display = "none";
+    codeBox.innerHTML = ""; codeBox.style.display = "block";
+    const input = el("input", { type: "password", placeholder: "Team access code", autocomplete: "off", autocapitalize: "none" });
+    const enter = () => { if (!input.value.trim()) return; saveTeamCode(input.value); loadPeople(true); };
+    input.addEventListener("keydown", e => { if (e.key === "Enter") enter(); });
+    codeBox.appendChild(el("h2", {}, "Enter the team access code"));
+    codeBox.appendChild(el("div", { class: "muted small", style: { marginBottom: "8px" } }, "اكتب كود الفريق. Ask the owner if you don't have it."));
+    codeBox.appendChild(input);
+    codeBox.appendChild(el("button", { class: "btn", style: { marginTop: "10px" }, onClick: enter }, "Enter"));
+    if (message) codeBox.appendChild(el("div", { style: { color: "var(--bad)", marginTop: "8px" } }, message));
   }
+  async function loadPeople(typed) {
+    try {
+      const { data } = await functions.httpsCallable("signInList")({ teamCode: readTeamCode() });
+      codeBox.style.display = "none";
+      buildUserList(data.people);
+    } catch (e) {
+      if (e.code === "functions/failed-precondition") askTeamCode(typed ? "Wrong code." : "");
+      else if (e.code === "functions/resource-exhausted") askTeamCode(e.message);
+      else buildUserList(staffDir.active()); // offline: the names this device already had
+    }
+  }
+  loadPeople(false);
 
   function selectUser(u) {
     pick = u; pin = "";
@@ -7300,7 +7199,7 @@ function loginView() {
       const staffId = pick.uid || pick.id;
       try {
         const verifyPin = functions.httpsCallable("verifyPin");
-        const { data } = await verifyPin({ staffId, pin });
+        const { data } = await verifyPin({ staffId, pin, teamCode: readTeamCode() });
         await auth.signInWithCustomToken(data.token);
         // onAuthStateChanged fires automatically → _resolveAuth → render()
       } catch (e) {
@@ -7308,6 +7207,7 @@ function loginView() {
         toast(msg, "error");
         pin = ""; refresh();
         _busy = false;
+        if (e.code === "functions/failed-precondition") askTeamCode("");
       }
     }
   }
@@ -22809,9 +22709,9 @@ routes.settings = function (u) {
     const tc = el("div", { class: "card", style: { marginTop: "14px" } });
     tc.appendChild(el("h2", {}, "🔐 Team Access Code"));
     tc.appendChild(el("div", { class: "muted small", style: { marginBottom: "10px" } },
-      "Anyone visiting the app URL must enter this code before they can reach the PIN screen. Share it only with your team. Changes take effect immediately on all devices after their next page load."));
+      "A device must have this code before it can see the staff names or try a PIN. Share it only with your team. Off until you set your own code (6 characters or more). Change it when someone leaves."));
     tc.appendChild(el("label", {}, "Access code"));
-    const tcIn = el("input", { type: "text", value: state.settings.team_code || "", placeholder: "e.g. coffeeteam2026", style: { letterSpacing: "2px" } });
+    const tcIn = el("input", { type: "text", value: state.settings.team_code === "coffeeteam2026" ? "" : (state.settings.team_code || ""), placeholder: "Choose your own code", style: { letterSpacing: "2px" } });
     tc.appendChild(tcIn);
     const tcRow = el("div", { class: "btn-row", style: { marginTop: "10px" } });
 
@@ -22819,7 +22719,9 @@ routes.settings = function (u) {
     tcSave.addEventListener("click", () => {
       const newCode = tcIn.value.trim();
       if (newCode.length < 6) { toast("Code must be at least 6 characters", "error"); return; }
+      if (newCode.toLowerCase() === "coffeeteam2026") { toast("Choose a different code", "error"); return; }
       state.settings.team_code = newCode;
+      saveTeamCode(newCode); // this device stays signed-in ready
       saveState({ immediate: true });
       // Re-lock all devices (current device stays unlocked since it just changed the code)
       toast("Access code updated ✓ — share the new code with your team.");
@@ -28503,14 +28405,14 @@ routes.app_guide = function (u) {
         "Each person has a <strong>role</strong> (barista, head barista, manager, accountant, owner, helper) that decides which screens they see by default.",
         "The owner can additionally <strong>grant or revoke access to individual screens</strong> per person — so, for example, one barista could be given access to the Dashboard without changing their role.",
         "Deactivating someone doesn't delete their history — penalties, KPI, and payroll stay intact and reappear automatically in any month they were actually active.",
-        "The <strong>🔐 Team Access Code</strong> is the one-time code new staff enter the first time they open the app on a new device.",
+        "The <strong>🔐 Team Access Code</strong> (owner sets it in Settings) is needed before a device shows staff names or accepts a PIN. Each device asks once, and again when the code changes.",
       ],
       ar_steps: [
         "شاشة للمالك والمحاسب (الإعدادات ← إدارة الفريق والبريستا) لإضافة موظفين جدد وتعديل الأدوار والفروع وأرقام الـ PIN وتفعيل/تعطيل الحسابات.",
         "لكل شخص <strong>دور</strong> (بريستا، رئيس بريستا، مدير، محاسب، مالك، مساعد) يحدد الشاشات التي يراها افتراضياً.",
         "يمكن للمالك أيضاً <strong>منح أو سحب صلاحية شاشات معينة</strong> لكل شخص على حدة — مثلاً منح بريستا واحد صلاحية الوصول للوحة التقارير دون تغيير دوره.",
         "تعطيل شخص لا يحذف تاريخه — الخصومات والتقييم والرواتب تبقى سليمة وتظهر تلقائياً في أي شهر كان نشطاً فيه فعلياً.",
-        "<strong>🔐 كود الفريق</strong> هو الكود الذي يُدخله الموظف الجديد مرة واحدة أول مرة يفتح فيها التطبيق على جهاز جديد.",
+        "<strong>🔐 كود الفريق</strong> (المالك بيحدده من الإعدادات) لازم يتكتب قبل ما الجهاز يعرض أسماء الفريق أو يقبل أي PIN. كل جهاز بيطلبه مرة واحدة، ويطلبه تاني لو الكود اتغير.",
       ],
     },
     {

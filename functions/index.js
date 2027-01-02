@@ -78,9 +78,39 @@ exports.syncSignupToCounterpoint = onDocumentCreated(
 );
 
 // ─── verifyPin ────────────────────────────────────────────────────────────────
+// ─── Team access code ────────────────────────────────────────────────────────
+// The sign-in screen (names, and PIN checks) is only served to a device that sends the code the owner
+// set in Settings (state/config → settings.team_code). Until the owner sets their own code nothing is
+// enforced: the old default was readable in the page source, so it never counts.
+const OLD_DEFAULT_TEAM_CODE = "coffeeteam2026";
+const CODE_TRIES = 10, CODE_WINDOW_MS = 15 * 60 * 1000;
+async function _checkTeamCode(request, code) {
+  const db = getDb();
+  const cfg = await db.collection("state").doc("config").get();
+  const want = String((cfg.exists && (cfg.data().settings || {}).team_code) || "").trim().toLowerCase();
+  if (want.length < 6 || want === OLD_DEFAULT_TEAM_CODE) return;
+  const given = String(code || "").trim().toLowerCase();
+  // wrong guesses are counted per network address, so one guesser cannot lock everyone out
+  const ip  = (request.rawRequest && request.rawRequest.ip) || "unknown";
+  const ref = db.collection("config").doc("gate_" + crypto.createHash("sha256").update(ip).digest("hex").slice(0, 32));
+  const snap = await ref.get();
+  const rec  = snap.exists && Date.now() - snap.data().since < CODE_WINDOW_MS ? snap.data() : { since: Date.now(), fails: 0 };
+  if (given === want) return;
+  if (rec.fails >= CODE_TRIES) throw new HttpsError("resource-exhausted", "Too many wrong codes. Wait 15 minutes.");
+  if (given) await ref.set({ since: rec.since, fails: rec.fails + 1 });
+  throw new HttpsError("failed-precondition", "Team access code required.");
+}
+
+exports.signInList = onCall(async (request) => {
+  await _checkTeamCode(request, request.data && request.data.teamCode);
+  const snap = await getDb().collection("staff_public").where("active", "==", true).get();
+  return { people: snap.docs.map(d => ({ ...d.data(), id: d.id, uid: d.id })) };
+});
+
 exports.verifyPin = onCall(async (request) => {
   const { staffId, pin } = request.data;
   if (!staffId || !pin) throw new HttpsError("invalid-argument", "staffId and pin are required.");
+  await _checkTeamCode(request, request.data.teamCode);
 
   const db   = getDb();
   const snap = await db.collection("staff").doc(staffId).get();
