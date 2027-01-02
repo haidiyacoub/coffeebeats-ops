@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- CB_BUILD:20270102-870 -->
+<!-- CB_BUILD:20270102-970 -->
 <html lang="en">
 <head>
 <meta charset="utf-8" />
@@ -374,7 +374,7 @@
   // busted, bypassing any HTTP/PWA cache) and read the build marker out of the
   // server's copy. If the server is newer than what we're running, hard-reload
   // once (localStorage loop-guard so a fetch quirk can't reload-loop the app).
-  var BUILD = "20270102-870";
+  var BUILD = "20270102-970";
   (function() {
     // onLatest (optional) runs when this copy IS the newest one on the server.
     function checkFresh(onLatest) {
@@ -2805,7 +2805,7 @@ const DATA_LOG_TYPES = [
     summaryOf: r => `${r.barista || "—"} · ${r.hours}h · ${money(r.amount)}` },
   { key: "penalties", trashKey: "deleted_penalties", labelEn: "Penalty", labelAr: "خصم",
     dateOf: r => r.at || r.date, byOf: r => r.by_name || "—",
-    summaryOf: r => `${r.barista || "—"} · ${money(r.amount)}${r.note ? " · " + r.note : ""}` },
+    summaryOf: r => `${r.barista || "—"} · ${penaltyMoney(r)}${r.note ? " · " + r.note : ""}` },
   { key: "leaves", trashKey: "deleted_leaves", labelEn: "Leave request", labelAr: "طلب إجازة",
     dateOf: r => r.requested_at, byOf: r => r.requested_by_name || "—",
     summaryOf: r => `${r.user_name || "—"} · ${r.from_date} → ${r.to_date}` },
@@ -6454,7 +6454,16 @@ const SUPPLIER_NAME_SEED = [
   { id: "sn_nestle",     name: "Nestle",        aliases: ["نسله", "Nestle Online", "Nestle Call center"] },
   { id: "sn_raya",       name: "Raya Market",   aliases: ["رايه ماركت", "سوبر ماركت رايه"] },
   { id: "sn_abdelmaboud",name: "Abdel Maboud",  aliases: ["عبدالمعبود", "بن عبدالمعبود"] },
+  { id: "sn_halo",       name: "Halo",          aliases: ["Halo energy", "هيلو", "هيلو بروتين"] },
+  { id: "sn_almarai",    name: "Almarai",       aliases: ["مراعي", "لبن مراعي"] },
+  { id: "sn_labanita",   name: "Labanita",      aliases: ["لبنيتا"] },
+  { id: "sn_binturki",   name: "Bin Turki",     aliases: ["بن تركي"] },
+  { id: "sn_cesar",      name: "Cesar",         aliases: ["سيزار", "شركة سيزار"] },
 ];
+// Old log entries where the Supplier box holds what was bought, not who from: never listed.
+const SUPPLIER_NOT_A_NAME = ["بيكري", "خضار", "ماتشا", "مناديل", "مكتبه", "اسبرسو 2", "اطباق تيك واي", "تسليم العهدة بالسالب",
+  "توصيل معدات الي وسط البلد", "سوبر ماركت", "شوبر ماركت", "سوبر ماركت جبنه رومي ..كابوتشا", "صايون غسيل", "صيانه ماكينة الاسبرسو",
+  "عطاره + لبن خالي الدسم + ليمون بلدي", "بيكري حشو", "تعديل فاتورة ماتشا", "خضار ليمون ونعناع", "محل تيك واي", "محل منظفات", "ميني ساندوتش", "نقل وتوصيل", "يونيفروم"];
 // The name directory. A supplier assigned to an item on the Supplier List is always part of it, so
 // the two lists cannot drift apart.
 function supplierDirectory() {
@@ -6470,6 +6479,20 @@ function supplierDirectory() {
     if (!byId.has(sp.id)) byId.set(sp.id, sp);
     learn(sp);
   }));
+  // Every supplier typed on a purchase, overhead or equipment entry joins the list by itself
+  // (Haïdi, 2027-01-02). Derived from the logs, so older entries are included and nothing extra syncs.
+  const typed = new Map(), notNames = new Set(SUPPLIER_NOT_A_NAME.map(_normTxt));
+  for (const r of [...(state.purchases || []), ...(state.overheads || []), ...(state.equipment || [])]) {
+    const name = String((r && r.supplier) || "").trim(), k = _normTxt(name);
+    if (k && !r.deleted && notTest(r) && !known.has(k) && !notNames.has(k)) typed.set(k, name);
+  }
+  // Shortest first, so "Beano's Cafe" folds into "Beano's" rather than listing both.
+  for (const [k, name] of [...typed].sort((a, b) => a[0].length - b[0].length || a[0].localeCompare(b[0]))) {
+    if ([...known].some(n => (n.length >= 3 && k.includes(n)) || (k.length >= 5 && similarText(n, k)))) continue;
+    const sp = { id: "sn_auto_" + k, name, aliases: [] };
+    if (!byId.has(sp.id)) byId.set(sp.id, sp);
+    learn(sp);
+  }
   return [...byId.values()].filter(x => !x.deleted && !cbBannedSupplier(x.name)).sort((a, b) => String(a.name).localeCompare(String(b.name)));
 }
 // Names suggested in every Supplier box: each supplier and its first other spelling.
@@ -10163,8 +10186,8 @@ function supplierNamesCard(u) {
     card.innerHTML = "";
     card.appendChild(el("div", { style: { fontWeight: "700" } }, T("🏷 Supplier names & spellings","🏷 أسماء الموردين وطرق كتابتها")));
     card.appendChild(el("div", { class: "muted small", style: { margin: "2px 0 8px" } },
-      T("One supplier, all the ways it gets typed. Purchases from any of these spellings count as the same supplier when checking for duplicates.",
-        "مورد واحد بكل طرق كتابته. أي مشتريات بأي من هذه الأسماء تُعتبر نفس المورد عند فحص التكرار.")));
+      T("One supplier, all the ways it gets typed. Any supplier entered on a purchase, overhead or equipment entry is added here by itself. Purchases from any of these spellings count as the same supplier when checking for duplicates.",
+        "مورد واحد بكل طرق كتابته. أي مورد يُكتب في مشترى أو مصروف أو سجل المعدات يُضاف هنا تلقائياً. أي مشتريات بأي من هذه الأسماء تُعتبر نفس المورد عند فحص التكرار.")));
     for (const sp of supplierDirectory()) {
       const row = el("div", { class: "kv", style: { alignItems: "center" } }, [
         el("div", { class: "k" }, [el("div", {}, sp.name), el("div", { class: "muted small" }, (sp.aliases || []).join(" · ") || "—"),
@@ -13047,82 +13070,6 @@ routes.salaries = function (u) {
     }
     body.appendChild(otCard);
 
-    // ---- 2.7) Head Barista incentive card ----
-    const hbStaff = staff.filter(p => p.role === "head_barista" && p.active);
-    if (hbStaff.length > 0) {
-      const cfg = state.hb_incentive_config || {};
-      const hbCard = el("div", { class: "card", style: { marginTop: "12px" } });
-      hbCard.appendChild(el("div", { class: "muted small", style: { textTransform:"uppercase", letterSpacing:"1px", marginBottom:"10px" } }, T("Head barista incentive — branch targets","حافز رئيس البريستا — أهداف الفروع")));
-
-      for (const p of hbStaff) {
-        const { total, breakdown } = calcHBIncentive(p, month);
-        const baseSal = getSalaryForMonth(p.id, month);
-        const hbSection = el("div", { style: { marginBottom: "14px" } });
-        hbSection.appendChild(el("div", { style: { fontWeight:"600", marginBottom:"6px" } }, p.name));
-
-        for (const b of breakdown) {
-          const branchLabel = b.branch === "maadi" ? T("🏠 Maadi","🏠 معادي") : b.branch === "zawya" ? T("🏢 Zawya (archive)","🏢 Zawya (أرشيف)") : T("🏢 OX","🏢 OX");
-          const statusPill  = b.met
-            ? el("span", { class: "pill ok", style: { fontSize:"11px" } }, T("✓ Target met","✓ الهدف محقق"))
-            : el("span", { class: "pill warn", style: { fontSize:"11px", color:"var(--warn)" } }, T("✗ Target not met","✗ الهدف غير محقق"));
-          const note = (b.branch === "zawya" || b.branch === "ox")
-            ? `Raw net ${money(b.rawSales)} → ÷1.14 VAT → ×0.90 share = ${money(b.sales)} vs target ${money(b.target)}`
-            : `Net sales ${money(b.sales)} vs target ${money(b.target)}`;
-          hbSection.appendChild(el("div", { class: "kv", style: { marginBottom:"4px" } }, [
-            el("div", { class: "k" }, [
-              el("div", {}, `${branchLabel} · 1% = ${money(b.bonus)}`),
-              el("div", { class: "muted small" }, note),
-            ]),
-            el("div", { class: "v", style: { display:"flex", flexDirection:"column", alignItems:"flex-end", gap:"4px" } }, [
-              statusPill,
-            ]),
-          ]));
-        }
-
-        const capNote = total >= (cfg.cap || 5000) ? T(` (capped at ${money(cfg.cap || 5000)})`, ` (بحد أقصى ${money(cfg.cap || 5000)})`) : "";
-        hbSection.appendChild(el("div", { class: "kv", style: { borderTop:"1px solid var(--border)", marginTop:"6px", paddingTop:"6px" } }, [
-          el("div", { class: "k" }, [
-            el("div", { style: { fontWeight:"600" } }, T(`Total incentive${capNote}`, `إجمالي الحافز${capNote}`)),
-            el("div", { class: "muted small" }, `Base ${money(baseSal)} + incentive ${money(total)} = ${money(baseSal + total)}`),
-          ]),
-          el("div", { class: "v", style: { fontWeight:"700", color: total > 0 ? "var(--ok)" : "var(--ink-dim)" } }, money(total)),
-        ]));
-
-        hbCard.appendChild(hbSection);
-      }
-
-      // Config edit for owner
-      if (u.role === "owner") {
-        hbCard.appendChild(el("button", { class: "btn ghost", style: { marginTop:"6px", fontSize:"12px" }, onClick: () => {
-          openPrompt({
-            title: "Edit HB incentive config",
-            fields: [
-              { key: "maadi_target",     label: "Maadi target (EGP)",          type: "number", value: cfg.maadi_target     || 80000  },
-              { key: "zawya_target",     label: "OX target after deductions (EGP)", type: "number", value: cfg.zawya_target     || 130000 },
-              { key: "rate",             label: "Incentive rate (e.g. 0.01 = 1%)", type: "number", value: cfg.rate             || 0.01   },
-              { key: "cap",              label: "Monthly incentive cap (EGP)",  type: "number", value: cfg.cap              || 5000   },
-              { key: "base_salary_low",  label: "Base salary Jun–Aug 2026 (EGP)", type: "number", value: cfg.base_salary_low  || 12000  },
-              { key: "base_salary_high", label: "Base salary Sep 2026+ (EGP)", type: "number", value: cfg.base_salary_high || 13000  },
-            ],
-            onSubmit: (vals) => {
-              state.hb_incentive_config = {
-                ...cfg,
-                maadi_target:     Number(vals.maadi_target)     || 80000,
-                zawya_target:     Number(vals.zawya_target)     || 130000,
-                rate:             Number(vals.rate)             || 0.01,
-                cap:              Number(vals.cap)              || 5000,
-                base_salary_low:  Number(vals.base_salary_low)  || 12000,
-                base_salary_high: Number(vals.base_salary_high) || 13000,
-                updated_at:       now(),   // last-edit-wins on merge across devices
-              };
-              saveState(); toast("HB incentive config saved"); drawBody();
-            },
-          });
-        } }, "⚙ Edit targets & rates"));
-      }
-
-      body.appendChild(hbCard);
-    }
 
   // ---- Paid tick + "Paid from" on the Total due rows ----
   // Ticking logs a real payout (state.salaries, tick:true) with the same side-effects as
@@ -13831,7 +13778,7 @@ routes.penalties = function (u) {
         el("div", {}, `${penaltyPersonName(r)} · ${kindLabel} · ${r.branch || ""}`),
         el("div", { class: "muted small" }, `${fmtDate(r.at)} · by ${r.by_name || r.by || "—"} · ${reasonLabel}${r.note ? " — " + r.note : ""}`),
       ]),
-      el("div", { class: "v" }, money(r.amount)),
+      el("div", { class: "v" }, penaltyMoney(r)),
     ]);
     if (canManagePen) {
       row.appendChild(el("button", {
@@ -13964,7 +13911,7 @@ routes.penalties = function (u) {
         const kindLabel = r.kind_label || (PENALTY_KINDS.find(x => x.value === r.kind) || {}).label || r.kind || "—";
         trash.appendChild(el("div", { class: "kv", style: { alignItems:"center" } }, [
           el("div", { class: "k" }, [
-            el("div", { style: { color: "var(--ink-dim)" } }, `${penaltyPersonName(r)} · ${kindLabel} · ${money(r.amount)}`),
+            el("div", { style: { color: "var(--ink-dim)" } }, `${penaltyPersonName(r)} · ${kindLabel} · ${penaltyMoney(r)}`),
             el("div", { class: "muted small" }, `Deleted ${fmtDate(r.deleted_at)} · originally ${fmtDate(r.at)}`),
           ]),
           el("button", {
@@ -15512,12 +15459,50 @@ function calcHBBaseSalary(month) {
 // counted). Bands from the signed offer (2026-12-29): under 100k → 10,000 (part time; the offer starts
 // at 60k and Haïdi pays 10,000 below it too) · 100k → 15,000 · above 100k → 21,000 (full time).
 function opsManagerSales(month) {
-  return (state.sales || []).filter(s => canonBranch(s.branch) === "ox" && (s.date || "").slice(0,7) === month
-    && !isOxNotSold(s.category, s.item)).reduce((sum, s) => sum + (Number(s.net_sales) || 0), 0);
+  // the same rows the Dashboard adds up for OX sales
+  return (state.sales || []).filter(s => canonBranch(s.branch) === "ox" && normalizeDate(s.date).slice(0,7) === month
+    && !isBranchItemExcluded("ox", s.category, s.item)).reduce((sum, s) => sum + (Number(s.net_sales) || 0), 0);
 }
 function opsManagerSalary(month) {
   const sales = opsManagerSales(month);
   return sales > 100000 ? 21000 : sales >= 100000 ? 15000 : 10000;
+}
+// The operations manager's ladder, shown only on their own salary page (and to the owner looking at it).
+function opsLadderCard(month, isAR) {
+  const t = (en, ar) => isAR ? ar : en;
+  const sales = opsManagerSales(month), salary = opsManagerSalary(month);
+  const card = el("div", { class: "card", style: { marginBottom: "12px" } });
+  const title = s => el("div", { style: { fontWeight: "700", fontSize: "14px", margin: "10px 0 6px" } }, s);
+  const kv = (k, v, on) => el("div", { class: "kv", style: on ? { background: "#fef3c7", color: "#1a1a1a", borderRadius: "8px", padding: "6px 8px", fontWeight: "800" } : {} },
+    [el("div", { class: "k" }, k), el("div", { class: "v" }, v)]);
+  card.appendChild(title(t("📈 Your salary ladder", "📈 سلم مرتبك")));
+  card.appendChild(kv(t(`OX sales in ${month} (tax included)`, `مبيعات OX في ${month} (شاملة الضريبة)`), money(Math.round(sales))));
+  card.appendChild(kv(t("Salary on this figure", "المرتب على الرقم ده"), money(salary)));
+  if (sales < 100000) card.appendChild(kv(t("Left to reach 100,000", "الباقي للوصول إلى ١٠٠٬٠٠٠"), money(Math.ceil(100000 - sales))));
+  card.appendChild(title(t("The steps", "الدرجات")));
+  card.appendChild(kv(t("Under 100,000 · part time, 3 days a week", "أقل من ١٠٠٬٠٠٠ · نص الوقت، ٣ أيام في الأسبوع"), money(10000), salary === 10000));
+  card.appendChild(kv(t("100,000 · part time, 3 days a week", "١٠٠٬٠٠٠ · نص الوقت، ٣ أيام في الأسبوع"), money(15000), salary === 15000));
+  card.appendChild(kv(t("Above 100,000 · full time, 26 days a month", "أكتر من ١٠٠٬٠٠٠ · وقت كامل، ٢٦ يوم في الشهر"), money(21000), salary === 21000));
+  card.appendChild(title(t("How it works", "بيتحسب إزاي")));
+  card.appendChild(el("ol", { style: { margin: "0", paddingInlineStart: "18px", fontSize: "13px", lineHeight: "1.7" } }, [
+    t("Only Coffee Beats sales at OX count, tax included, without the 12% service. Maadi is not counted.",
+      "بنحسب مبيعات Coffee Beats في OX بس، شاملة الضريبة ومن غير الـ ١٢٪ خدمة. المعادي مش داخلة."),
+    t("The figure is the OX sales on the Dashboard, which comes from Counterpoint. It grows during the month.",
+      "الرقم هو مبيعات OX اللي في لوحة التقارير، وجاي من Counterpoint، وبيزيد طول الشهر."),
+    t("Each calendar month is counted on its own, from the 1st to the last day.",
+      "كل شهر بيتحسب لوحده، من يوم ١ لآخر يوم."),
+    t("At the end of the month we check the figure together, then the salary is paid.",
+      "آخر الشهر بنراجع الرقم سوا، وبعدها المرتب بيتدفع."),
+    t("Half-day and full-day deductions are worked out from the step you are on.",
+      "خصم نص اليوم أو اليوم بيتحسب على الدرجة اللي انت عليها."),
+  ].map(x => el("li", {}, x))));
+  return card;
+}
+// Their deductions reveal the step they are on: other staff see the penalty without the amount.
+function penaltyMoney(r) {
+  const me = typeof currentUser === "function" ? currentUser() : null;
+  const who = (state.users || []).find(x => x.id === r.user_id);
+  return who && who.role === "manager" && me && me.role !== "owner" && me.id !== r.user_id ? "—" : money(r.amount);
 }
 // A half/full day is recorded before the month's sales are complete: keep its amount on the current band.
 function syncManagerPenaltyAmounts() {
@@ -15536,6 +15521,8 @@ function syncManagerPenaltyAmounts() {
 
 // Returns { maadi: number, zawya: number, total: number, breakdown: [...] }
 function calcHBIncentive(person, month) {
+  // The incentive was removed from January 2027 (Haïdi). Earlier months keep what they earned.
+  if (month >= "2027-01") return { total: 0, breakdown: [] };
   const cfg  = state.hb_incentive_config || {};
   const rate = cfg.rate  || 0.01;
   const cap  = cfg.cap   || 5000;
@@ -16482,6 +16469,7 @@ routes.overheads = function (u) {
         { key: "category", label: "Category", type: "select", options: catOptions, value: defaultCat || "marketing_fees" },
         overheadEventField(),
         { key: "label",    label: "Describe (required for Miscellaneous)", type: "text", value: "" },
+        { key: "supplier", label: T("Supplier (optional)","المورد (اختياري)"), type: "text", value: "", suggestions: supplierNames() },
         { key: "amount",   label: "Amount (EGP) — total; if 'Both', it's split across the two branches", type: "number", value: 0 },
         { key: "split_zawya_pct", label: "'Both' only — OX's share % (Maadi gets the rest)", type: "number", value: 50 },
         { key: "paid_from", label: T("Paid from — draws the matching petty cash / bank record automatically","مدفوع من — يسجّل حركة العهدة / البنك تلقائياً"), type: "select", options: paidFromOptions, value: "", required: true, requiredMsg: PAID_FROM_REQUIRED_MSG() },
@@ -16494,6 +16482,7 @@ routes.overheads = function (u) {
         if (vals.category === "misc" && !(vals.label || "").trim()) {
           return toast("Please describe the miscellaneous item", "error");
         }
+        if (blockBannedSupplier(vals.supplier)) return;
         if (dupBlockGrouped(state.overheads, "link_id", "amount", amt, o => o.date === vals.date && o.category === vals.category)) return;
         const s = stamp();
         const label = (vals.label || "").trim();
@@ -16502,6 +16491,7 @@ routes.overheads = function (u) {
           id: uuid(),
           branch, category: vals.category,
           label,
+          supplier: (vals.supplier || "").trim(),
           amount,
           month,
           date: vals.date,
@@ -16637,7 +16627,7 @@ routes.overhead_log_new = function (u) {
         el("div", { class: "k" }, [
           el("div", {}, `${overheadCatLabel(o.category)}${o.label ? " — " + o.label : ""}`),
           el("div", { class: "muted small" },
-            `${brLabel} · ${o.date || (o.at || "").slice(0,10)} · ${T("by","بواسطة")} ${o.by_name || o.by || "—"}${o.note ? " · " + o.note : ""}`),
+            `${brLabel}${o.supplier ? " · 🏪 " + o.supplier : ""} · ${o.date || (o.at || "").slice(0,10)} · ${T("by","بواسطة")} ${o.by_name || o.by || "—"}${o.note ? " · " + o.note : ""}`),
           // How it was paid — shown so a missing / wrong source is visible to whoever logged it.
           el("div", { class: "muted small", style: { fontSize: "11px", color: o.paid && !o.paid_from ? "var(--bad)" : "" } }, paidFromNote(o)),
           o.event_name ? el("div", { class: "muted small", style: { fontSize: "11px" } }, overheadEventNote(o)) : null,
@@ -16688,6 +16678,7 @@ routes.overhead_log_new = function (u) {
         { key: "category", label: T("Category","التصنيف"), type: "select", options: catOptions, value: "marketing_fees" },
         overheadEventField(),
         { key: "label",    label: T("Describe (required for Miscellaneous)","الوصف (مطلوب للنثريات)"), type: "text", value: "" },
+        { key: "supplier", label: T("Supplier (optional)","المورد (اختياري)"), type: "text", value: "", suggestions: supplierNames() },
         { key: "amount",   label: T("Amount (EGP) — total; if 'Both', it's split across the two branches","المبلغ (ج.م) — الإجمالي؛ لو 'الاثنين' يتقسم على الفرعين"), type: "number", value: 0 },
         { key: "split_zawya_pct", label: T("'Both' only — OX's share % (Maadi gets the rest)","'الاثنين' فقط — نسبة OX % (الباقي للمعادي)"), type: "number", value: 50 },
         { key: "paid_from", label: T("Paid from — draws the matching petty cash record automatically","مدفوع من — يسجّل حركة العهدة تلقائياً"), type: "select", options: paidFromOptions, value: "", required: true, requiredMsg: PAID_FROM_REQUIRED_MSG() },
@@ -16701,6 +16692,7 @@ routes.overhead_log_new = function (u) {
         if (vals.category === "misc" && !(vals.label || "").trim()) {
           return toast(T("Please describe the miscellaneous item","اكتب وصفاً للبند النثري"), "error");
         }
+        if (blockBannedSupplier(vals.supplier)) return;
         if (dupBlockGrouped(state.overheads, "link_id", "amount", amt, o => o.date === vals.date && o.category === vals.category)) return;
         const s = stamp();
         const label = (vals.label || "").trim();
@@ -16709,6 +16701,7 @@ routes.overhead_log_new = function (u) {
           id: uuid(),
           branch, category: vals.category,
           label,
+          supplier: (vals.supplier || "").trim(),
           amount,
           month,
           date: vals.date,
@@ -17352,6 +17345,7 @@ routes.equipment_register = function (u) {
         if (!name) return toast("Enter a name", "error");
         const cost = Number(vals.cost) || 0;
         if (cost < 0) return toast("Cost can't be negative", "error");
+        if (blockBannedSupplier(vals.supplier)) return;
         const life = (vals.useful_life_years === "" || vals.useful_life_years == null)
           ? null : Math.max(0, Number(vals.useful_life_years) || 0);
         const s = stamp();
@@ -26298,6 +26292,7 @@ routes.handbook = function (u) {
       content: [
         { type: "para", text: "When any inventory item falls below seven days of estimated supply, the Operations App automatically fires a low-stock alert. The barista on shift is personally responsible for taking immediate action." },
         { type: "para", text: "Items tracked through the Inventory Engine use per-supplier or per-category ordering windows configured by the owner — these override the default and produce a more accurate reorder threshold for each item based on how quickly its supplier can deliver." },
+        { type: "para", text: "Any supplier entered on a purchase, overhead or equipment entry is added to the Supplier List automatically. Type the name the same way each time, or pick it from the suggestions." },
         { type: "subheader", text: "How to Log Your Action" },
         { type: "bullets", items: ["Open the Operations App and tap the red banner or \"Restock\".", "Tick at least one checkbox: Called the supplier directly — or — Communicated to head barista.", "Add a comment with useful details (delivery date, who you spoke to).", "Tap Save Action. The red banner clears."] },
         { type: "subheader", text: "Follow-Up Alarm Schedule" },
@@ -26309,6 +26304,7 @@ routes.handbook = function (u) {
       ],
       ar_content: [
         { type: "para", text: "عندما ينخفض أي صنف في المخزون إلى أقل من سبعة أيام من الإمداد المقدّر، يُطلق تطبيق العمليات تلقائياً تنبيه نقص المخزون. البريستا في الشيفت مسؤول شخصياً عن اتخاذ الإجراء الفوري." },
+        { type: "para", text: "أي مورد يُكتب في مشترى أو مصروف أو سجل المعدات يُضاف تلقائياً إلى قائمة الموردين. اكتب الاسم بنفس الطريقة كل مرة، أو اختره من الاقتراحات." },
         { type: "subheader", text: "كيفية تسجيل الإجراء" },
         { type: "bullets", items: ["افتح تطبيق العمليات واضغط على الشريط الأحمر أو \"إجراءات إعادة الطلب\".", "ضع علامة على خانة واحدة على الأقل: اتصلت بالمورد مباشرة — أو — أبلغت رئيس البريستا.", "أضف تعليقاً بتفاصيل مفيدة (تاريخ التسليم، من تحدثت معه).", "اضغط حفظ الإجراء. يختفي الشريط الأحمر."] },
         { type: "subheader", text: "جدول تنبيهات المتابعة" },
@@ -28181,7 +28177,7 @@ routes.app_guide = function (u) {
       ar_title: "تسجيل مشترى",
       en_steps: [
         "Tap <strong>Record Purchase</strong> whenever a delivery arrives.",
-        "Select <strong>branch</strong>, <strong>supplier</strong>, and how it was <strong>paid</strong>: Petty Cash, Owner's Bank, Credit Card, or Unpaid/Credit. The supplier box suggests every name on the Supplier List. <strong>Sauces and syrups come from Brix only</strong> (chocolate sauces come from Jet): anyone else is flagged to the owner. Purchases from El Sakr, and Solo products, cannot be saved.",
+        "Select <strong>branch</strong>, <strong>supplier</strong>, and how it was <strong>paid</strong>: Petty Cash, Owner's Bank, Credit Card, or Unpaid/Credit. The supplier box suggests every name on the Supplier List, and a new name you type is added to that list by itself. <strong>Sauces and syrups come from Brix only</strong> (chocolate sauces come from Jet): anyone else is flagged to the owner. Purchases from El Sakr, and Solo products, cannot be saved.",
         "<strong>Pick the item from the dropdown — mandatory.</strong> Type part of the name in the 🔍 box above the list to filter it instead of scrolling (one match is picked automatically, Enter picks the first). Saving is blocked (with a big warning) until every inventory line has an item selected. Bought different coffee types in one purchase? Make a <strong>separate purchase item for each coffee type</strong> and upload the same receipt each time. Item not in the dropdown? Report it to the owner — don't record it another way.",
         "Add each item bought: purchase unit (e.g. bottle, carton), pack size (how many inventory units are in one purchase unit — e.g. 850 ml per bottle), quantity, and unit price. The app converts this automatically into inventory units and cost per unit, and remembers your last conversion for that item next time.",
         "For non-inventory costs (delivery fee, packaging, card charges) add an <strong>Other</strong> line with just a cost — it won't touch stock.",
@@ -28194,7 +28190,7 @@ routes.app_guide = function (u) {
       ],
       ar_steps: [
         "اضغط على <strong>تسجيل مشترى</strong> عند وصول أي توريد.",
-        "اختر <strong>الفرع</strong> و<strong>المورد</strong> وطريقة <strong>الدفع</strong>: نثرية، بنك المالك، بطاقة ائتمان، أو آجل/دون دفع. خانة المورد تقترح كل الأسماء الموجودة في قائمة الموردين. <strong>الصوصات والسيرب من بريكس فقط</strong> (صوص الشوكولاتة من جيت)، وأي مورد آخر يظهر للمالك. لا يمكن حفظ مشتريات من الصقر أو منتجات صولو.",
+        "اختر <strong>الفرع</strong> و<strong>المورد</strong> وطريقة <strong>الدفع</strong>: نثرية، بنك المالك، بطاقة ائتمان، أو آجل/دون دفع. خانة المورد تقترح كل الأسماء الموجودة في قائمة الموردين، وأي اسم جديد تكتبه يُضاف إلى القائمة تلقائياً. <strong>الصوصات والسيرب من بريكس فقط</strong> (صوص الشوكولاتة من جيت)، وأي مورد آخر يظهر للمالك. لا يمكن حفظ مشتريات من الصقر أو منتجات صولو.",
         "<strong>اختر الصنف من القائمة المنسدلة — إلزامي.</strong> اكتب جزءاً من الاسم في خانة البحث 🔍 فوق القائمة بدل التمرير (النتيجة الوحيدة تُختار تلقائياً، وEnter يختار الأولى). يُمنع الحفظ (مع تحذير كبير) حتى يُختار صنف لكل بند مخزون. اشتريت أنواعاً مختلفة من القهوة في عملية شراء واحدة؟ سجّل <strong>بنداً منفصلاً لكل نوع قهوة</strong> وارفع نفس الفاتورة في كل مرة. الصنف غير موجود؟ أبلغ المالك — لا تسجله بطريقة أخرى.",
         "أضف كل صنف تم شراؤه: وحدة الشراء (مثل زجاجة، كرتونة)، حجم العبوة (كم وحدة مخزون في وحدة الشراء الواحدة — مثلاً 850 مل لكل زجاجة)، الكمية، وسعر الوحدة. يحوّل التطبيق هذا تلقائياً إلى وحدات المخزون وتكلفة الوحدة، ويتذكر آخر تحويل استخدمته لهذا الصنف.",
         "للتكاليف غير المخزونية (نقل، تغليف، رسوم بطاقة) أضف بنداً <strong>أخرى</strong> بتكلفة فقط — لن يؤثر على المخزون.",
@@ -28252,7 +28248,7 @@ routes.app_guide = function (u) {
       en_steps: [
         "Owner/accountant screen for tracking recurring monthly bills: internet, accountant salary, and loan payment (electricity, cleaner, POS fees and gardener were removed from the fixed list on 2026-12-02) — each with a preset amount per branch.",
         "Each month, tick a bill as <strong>paid</strong> and enter the actual amount and date. This creates a record for that month only — editing the preset amount affects the current and future months, but never rewrites a past month's history.",
-        "One-off costs (marketing, sponsorships, uniforms, maintenance, pest control, miscellaneous) are logged manually with <strong>➕</strong> whenever they happen, instead of monthly. Anything that adds to <strong>stock</strong> goes in Record Purchase instead — not here.",
+        "One-off costs (marketing, sponsorships, uniforms, maintenance, pest control, miscellaneous) are logged manually with <strong>➕</strong> whenever they happen, instead of monthly. Anything that adds to <strong>stock</strong> goes in Record Purchase instead — not here. Fill in the <strong>Supplier</strong> box (optional) and a new name joins the Supplier List by itself.",
         "<strong>Both branches:</strong> for a shared cost, pick <strong>🔀 Both branches</strong>, enter one total and OX's share % — it saves as two linked entries, one per branch, so each branch's P&L carries its part. Deleting one removes both.",
         "<strong>For an event?</strong> When logging a one-off cost you can pick the event it belongs to, or tap <strong>🎪</strong> on an entry already logged. The Dashboard's Events tab then shows each event day's revenue, expenses, stock used and profit, with a total for events that run several days. A tagged expense counts under Events, not under the branch. For older entries, open <strong>🎪 Link older expenses to events</strong> at the bottom of the screen: every past one-off expense is listed, month by month. Expenses logged with Branch = Events have their own <strong>🎪 Events</strong> box under Monthly tracking, where you can also delete one. If no event was picked, they still count on the event day they are dated. The app never saves duplicates: in every entry form, if the same thing is already recorded (for an expense: same date, category and amount) you get a ⛔ Duplicate warning and nothing is saved. When a new version is released, open apps restart by themselves after a few seconds; you do not need to reinstall anything. A deleted overhead moves to <strong>Recently deleted</strong> at the bottom of Monthly overheads; tap <strong>Restore</strong> to bring it back with its petty cash or bank line. An expense tagged to an event is filed under <strong>Events</strong>, not the branch; removing the tag moves it back. The <strong>🏬🎪</strong> button on a logged expense changes its branch or its event.",
         "<strong>Paid from:</strong> choose Petty cash, Owner's bank, or Credit card and the app writes the matching drawdown automatically (petty-cash expense or bank-ledger entry). Leave it on <em>not tracked</em> if the cash movement is recorded elsewhere. The overhead line is always the expense in the P&L — the payment record is not double-counted.",
@@ -28261,7 +28257,7 @@ routes.app_guide = function (u) {
       ar_steps: [
         "شاشة للمالك والمحاسب لمتابعة الفواتير الشهرية المتكررة: كهرباء، إنترنت، راتب العاملة، راتب المحاسب، رسوم نقاط البيع، راتب البستاني، وقسط القرض — لكل منها مبلغ مبدئي لكل فرع.",
         "كل شهر، حدد الفاتورة كـ <strong>مدفوعة</strong> وأدخل المبلغ الفعلي والتاريخ. هذا يُنشئ سجلاً لذلك الشهر فقط — تعديل المبلغ المبدئي يؤثر على الشهر الحالي والمقبل فقط، ولا يغيّر تاريخ الأشهر السابقة أبداً.",
-        "التكاليف لمرة واحدة (تسويق، رعاية، يونيفورم، صيانة، مكافحة حشرات، متفرقات) تُسجَّل يدوياً بزر <strong>➕</strong> عند حدوثها. أي شيء يُضاف إلى <strong>المخزون</strong> يُسجَّل في تسجيل مشترى وليس هنا.",
+        "التكاليف لمرة واحدة (تسويق، رعاية، يونيفورم، صيانة، مكافحة حشرات، متفرقات) تُسجَّل يدوياً بزر <strong>➕</strong> عند حدوثها. أي شيء يُضاف إلى <strong>المخزون</strong> يُسجَّل في تسجيل مشترى وليس هنا. املأ خانة <strong>المورد</strong> (اختيارية) وأي اسم جديد يُضاف إلى قائمة الموردين تلقائياً.",
         "<strong>الفرعان معاً:</strong> للتكلفة المشتركة اختر <strong>🔀 الفرعان معاً</strong>، أدخل إجمالياً واحداً ونسبة OX — يُحفظ كقيدين مرتبطين، واحد لكل فرع، فيتحمّل كل فرع نصيبه. حذف أحدهما يحذف كليهما.",
         "<strong>لفعالية معينة؟</strong> عند تسجيل مصروف لمرة واحدة يمكنك اختيار الفعالية التي يخصها، أو الضغط على <strong>🎪</strong> بجانب قيد مسجّل. يعرض تبويب الفعاليات في لوحة التقارير إيراد ومصروفات ومخزون وربح كل يوم فعالية، مع إجمالي للفعاليات الممتدة عدة أيام. المصروف المربوط بفعالية يُحسب على الفعاليات لا على الفرع. للقيود القديمة افتح <strong>🎪 ربط المصروفات القديمة بالفعاليات</strong> أسفل الشاشة: تظهر كل المصروفات لمرة واحدة السابقة شهراً بشهر. مصروفات فرع الفعاليات لها مربع <strong>🎪 الفعاليات</strong> في المتابعة الشهرية ويمكن حذفها من هناك. ولو لم تُختر فعالية فهي تُحسب على يوم الفعالية المؤرخة فيه. التطبيق لا يحفظ أي تكرار: في كل نماذج الإدخال، لو الشيء نفسه مسجّل بالفعل (للمصروف: نفس التاريخ والتصنيف والمبلغ) يظهر تحذير ⛔ مكرر ولا يتم الحفظ. عند إصدار نسخة جديدة يُعاد تشغيل التطبيقات المفتوحة تلقائياً بعد بضع ثوانٍ، دون الحاجة لإعادة التثبيت. المصروف المحذوف ينتقل إلى <strong>المحذوف مؤخراً</strong> أسفل صفحة المصروفات الشهرية؛ اضغط <strong>استعادة</strong> لإرجاعه مع قيد العهدة أو البنك. المصروف المربوط بفعالية يُسجَّل تحت <strong>الفعاليات</strong> وليس تحت الفرع، وإزالة الربط تعيده. زر <strong>🏬🎪</strong> بجانب المصروف المسجّل يغيّر فرعه أو فعاليته.",
         "<strong>مدفوع من:</strong> اختر النثرية أو بنك المالك أو بطاقة الائتمان فيسجّل التطبيق الخصم المقابل تلقائياً (مصروف نثرية أو قيد بنكي). اتركه على <em>غير متتبَّع</em> إذا كانت حركة الكاش مسجلة في مكان آخر. قيد المصروف الثابت هو دائماً المصروف في الأرباح والخسائر — سجل الدفع لا يُحتسب مرتين.",
@@ -28277,14 +28273,14 @@ routes.app_guide = function (u) {
         "Tap <strong>➕ Add equipment / asset</strong>. Pick a category (each carries a default useful life you can override), the branch it belongs to (or <strong>Shared</strong>), the purchase date and cost.",
         "The register shows <strong>original cost</strong> and a reference <strong>book value</strong> — straight-line depreciation to zero over the useful life — plus the asset's age. <strong>P&L:</strong> every new item has a <em>Deduct from P&L?</em> choice (Yes by default). When Yes, the bill amount is spread monthly — cost ÷ (useful life × 12) — as an <strong>Equipment — monthly depreciation</strong> line in that branch's P&L, starting in the purchase month (or the branch's opening month if later). Enter the <strong>Bill / invoice no.</strong> and the <strong>Bill amount</strong> for each purchase. Older rows stay register-only unless you edit them to Yes. <strong>Renovation, transport and set-up costs are not assets:</strong> log them in Monthly Overheads (➕ OX renovation / transport / setup) and they hit that month's P&L in full.",
         "<strong>Paid from:</strong> choose Petty cash, Owner's bank, or Credit card and the app writes the matching drawdown automatically (petty-cash expense — split 50/50 for a Shared asset — or a bank-ledger entry). Leave it on <em>not tracked</em> if recorded elsewhere.",
-        "Edit or delete any row. Deleting an asset also removes its linked petty-cash / bank record. Export the whole register to CSV from the back bar.",
+        "A new supplier typed here joins the Supplier List by itself. Edit or delete any row. Deleting an asset also removes its linked petty-cash / bank record. Export the whole register to CSV from the back bar.",
       ],
       ar_steps: [
         "شاشة للمالك والمحاسب لتتبّع الأصول الرأسمالية — ماكينات القهوة، الثلاجات، الأثاث، التشطيبات، أجهزة الكمبيوتر — مع <strong>تاريخ الشراء</strong> والتكلفة والمورد والموديل/الرقم التسلسلي والحالة (قيد الاستخدام / في المخزن / خارج الخدمة / مُباع).",
         "اضغط <strong>➕ إضافة معدة / أصل</strong>. اختر الفئة (لكل فئة عُمر افتراضي يمكن تعديله)، والفرع التابع له (أو <strong>مشترك</strong>)، وتاريخ الشراء والتكلفة.",
         "يعرض السجل <strong>التكلفة الأصلية</strong> و<strong>القيمة الدفترية</strong> الاسترشادية — إهلاك بالقسط الثابت حتى الصفر على مدى العمر الإنتاجي — وعمر الأصل. <strong>الأرباح والخسائر:</strong> لكل بند جديد خيار <em>خصم من الأرباح والخسائر؟</em> (نعم افتراضياً). عند «نعم» يُوزَّع مبلغ الفاتورة شهرياً — التكلفة ÷ (العمر الإنتاجي × 12) — كسطر <strong>المعدات — إهلاك شهري</strong> في أرباح وخسائر الفرع، بدءاً من شهر الشراء (أو شهر افتتاح الفرع إن كان أحدث). أدخل <strong>رقم الفاتورة</strong> و<strong>مبلغ الفاتورة</strong> لكل عملية شراء. البنود القديمة تبقى للسجل فقط ما لم تعدّلها إلى «نعم». <strong>التجديد والنقل والتجهيز ليست أصولاً:</strong> سجّلها في المصاريف الشهرية (➕ OX تجديد / نقل / تجهيز) فتُخصم كاملةً من أرباح ذلك الشهر.",
         "<strong>مدفوع من:</strong> اختر النثرية أو بنك المالك أو بطاقة الائتمان فيسجّل التطبيق الخصم المقابل تلقائياً (مصروف نثرية — يُقسَّم 50/50 للأصل المشترك — أو قيد بنكي). اتركه على <em>غير متتبَّع</em> إذا كان مسجلاً في مكان آخر.",
-        "يمكن تعديل أو حذف أي بند. حذف الأصل يحذف أيضاً قيد النثرية/البنك المرتبط به. يمكن تصدير السجل كاملاً إلى CSV من شريط الرجوع.",
+        "أي مورد جديد يُكتب هنا يُضاف إلى قائمة الموردين تلقائياً. يمكن تعديل أو حذف أي بند. حذف الأصل يحذف أيضاً قيد النثرية/البنك المرتبط به. يمكن تصدير السجل كاملاً إلى CSV من شريط الرجوع.",
       ],
     },
     {
@@ -28343,22 +28339,20 @@ routes.app_guide = function (u) {
       en_steps: [
         "Tap <strong>Salaries</strong> (owner/accountant/head barista) and pick a month to manage payroll for every barista and head barista.",
         "Set each person's monthly salary with an amount and the month it takes effect from. For a mid-cycle raise, enter the old rate for the earlier month and the new rate for the new month — each month is paid at its own rate, nothing is rewritten retroactively.",
-        "<strong>Net Due = Base Salary + Overtime + Head Barista incentive (if any) − Penalties − Loans − Sick Leave deductions.</strong>",
+        "<strong>Net Due = Base Salary + Overtime − Penalties − Loans − Sick Leave deductions.</strong>",
         "<strong>Overtime:</strong> hours beyond the standard 8-hour shift are paid at ×1.5 the hourly rate (monthly salary ÷ 30 ÷ 8). Eid Al-Fitr and Eid Al-Adha shifts pay ×2 instead. A double shift (covering two shifts in one day) counts the normal 8 hours in the base salary, plus 5 extra overtime hours at ×1.5.",
         "<strong>Sick Leave:</strong> every approved sick day deducts ¼ of a day's pay (monthly salary ÷ 30 ÷ 4) automatically — no manager approval needed.",
         "<strong>Loans:</strong> recorded with the month they should be deducted from, and subtracted from that month's Net Due.",
-        "<strong>Head barista incentive:</strong> an extra 1% of their branch's net sales once it clears a monthly target (owner-configurable), capped at a monthly maximum. For OX, sales are first reduced by 14% VAT, then Coffee Beats keeps 90% of what's left, before the 1% is calculated.",
         "<strong>Log salary payout</strong> records an actual payment made — kept separate from the calculated Net Due so you can compare what should be paid vs what's actually gone out.",
         "The pay cycle runs the <strong>26th of one month to the 25th of the next</strong>, paid on the 1st.",
       ],
       ar_steps: [
         "اضغط على <strong>الرواتب</strong> (المالك/المحاسب/رئيس البريستا) واختر شهراً لإدارة رواتب كل البريستا ورؤساء البريستا.",
         "حدد الراتب الشهري لكل شخص بمبلغ وشهر السريان. عند زيادة في منتصف الدورة، أدخل الراتب القديم للشهر الأقدم والجديد للشهر الجديد — كل شهر يُصرف بمعدله الخاص، ولا يُعاد كتابة أي شهر سابق.",
-        "<strong>صافي المستحق = الراتب الأساسي + الأوفرتايم + حافز رئيس البريستا (إن وُجد) − الخصومات − السلف − خصومات الإجازة المرضية.</strong>",
+        "<strong>صافي المستحق = الراتب الأساسي + الأوفرتايم − الخصومات − السلف − خصومات الإجازة المرضية.</strong>",
         "<strong>الأوفرتايم:</strong> الساعات بعد شيفت الـ 8 ساعات القياسي تُدفع بمعدل ×1.5 من الأجر بالساعة (الراتب الشهري ÷ 30 ÷ 8). شيفتات عيد الفطر وعيد الأضحى تُدفع ×2 بدلاً من ذلك. الشيفت المزدوج (تغطية شيفتين في يوم واحد) يُحتسب فيه 8 ساعات عادية ضمن الراتب الأساسي، بالإضافة إلى 5 ساعات أوفرتايم إضافية بمعدل ×1.5.",
         "<strong>الإجازة المرضية:</strong> كل يوم إجازة مرضية معتمد يُخصم منه ربع يوم أجر (الراتب الشهري ÷ 30 ÷ 4) تلقائياً — بدون موافقة إدارية.",
         "<strong>السلف:</strong> تُسجَّل مع تحديد الشهر الذي تُخصم منه، وتُطرح من صافي المستحق لذلك الشهر.",
-        "<strong>حافز رئيس البريستا:</strong> 1% إضافية من صافي مبيعات فرعه عند تحقيق هدف شهري (قابل للتعديل من المالك)، بحد أقصى شهري. بالنسبة لـOX، تُخصم أولاً ضريبة القيمة المضافة 14%، ثم تحتفظ Coffee Beats بـ 90% مما تبقى، قبل حساب الـ 1%.",
         "<strong>تسجيل صرف راتب</strong> يسجل دفعة فعلية تمت — منفصلة عن صافي المستحق المحسوب، حتى تقارن بين ما يجب صرفه وما صُرف فعلاً.",
         "دورة الصرف من <strong>26 الشهر إلى 25 الشهر التالي</strong>، وتُصرف يوم الأول.",
       ],
@@ -28699,11 +28693,13 @@ routes.app_guide = function (u) {
         en: ["<strong>Daily:</strong> check restock alerts, waste, shift close and petty cash receipts.",
              "<strong>Weekly:</strong> roster in by Friday noon · match cash with the system · recount 5 items.",
              "<strong>Monthly:</strong> end-of-month Inventory Count · review leave and penalties before the 26th · issue the training test.",
-             "<strong>As it happens:</strong> approve or refuse leave, record penalties with the reason."],
+             "<strong>As it happens:</strong> approve or refuse leave, record penalties with the reason.",
+             "<strong>Your pay:</strong> My Salary &amp; Leaves shows your salary ladder and this month's OX sales."],
         ar: ["<strong>كل يوم:</strong> مراجعة تنبيهات النواقص والهدر وإغلاق الشيفت وإيصالات العهدة.",
              "<strong>كل أسبوع:</strong> الجدول قبل الجمعة ١٢ الضهر · مطابقة الكاش مع السيستم · إعادة عد ٥ أصناف.",
              "<strong>كل شهر:</strong> جرد آخر الشهر · مراجعة الإجازات والخصومات قبل يوم ٢٦ · إصدار اختبار الشهر.",
-             "<strong>وقت ما يحصل:</strong> الموافقة على الإجازات أو رفضها، وتسجيل الخصومات بسببها."],
+             "<strong>وقت ما يحصل:</strong> الموافقة على الإجازات أو رفضها، وتسجيل الخصومات بسببها.",
+             "<strong>مرتبك:</strong> في «راتبي وإجازاتي» هتلاقي سلم المرتب ومبيعات OX للشهر."],
       },
       screens: ["Signing In", "Record Waste", "Cleaning Log", "Restock Alerts & Supplier Orders", "Shift Close", "Weekly Schedule", "Barista Handbook",
         "Inventory Count (Stock Take)", "Record Purchase", "Event Stock Usage", "Petty Cash", "Maadi Deposits", "Penalties",
@@ -30665,7 +30661,7 @@ routes.my_hr = function(u, params) {
   if (targetUser.name_ar) {
     hdr.appendChild(el("div", { style: { fontSize: "16px", fontWeight: "600", marginTop: "2px", fontFamily: "'Noto Sans Arabic','Geeza Pro',serif", direction: "rtl" } }, targetUser.name_ar));
   }
-  hdr.appendChild(el("div", { style: { fontSize: "13px", opacity: ".8", marginTop: "4px" } }, isHead ? "⭐ رئيس بريستا" : "بريستا"));
+  hdr.appendChild(el("div", { style: { fontSize: "13px", opacity: ".8", marginTop: "4px" } }, targetUser.role === "manager" ? "مدير التشغيل · Operations Manager" : isHead ? "⭐ رئيس بريستا" : "بريستا"));
   wrap.appendChild(hdr);
 
   // Month selector
@@ -30684,6 +30680,12 @@ routes.my_hr = function(u, params) {
   const body = el("div", {});
   wrap.appendChild(body);
   wrap.appendChild(btnBack());
+
+  // the manager's salary follows sales: pull the latest from Counterpoint, as the Dashboard does
+  if (targetUser.role === "manager") (async () => {
+    for (let i = 0; i < 30 && !_pulledThisSession; i++) await new Promise(r => setTimeout(r, 2000));
+    if (await cpAutoRefreshSales()) { saveState(); if (route.name === "my_hr") renderBg(); }
+  })();
 
   function shiftMonth(delta) {
     const [y, m] = selMonth.split("-").map(Number);
@@ -30746,6 +30748,8 @@ routes.my_hr = function(u, params) {
     netRow.appendChild(el("div", { style: { fontWeight: "800", fontSize: "18px", color: netColor } }, money(netDue)));
     payCard.appendChild(netRow);
     body.appendChild(payCard);
+    const isOps = targetUser.role === "manager";
+    if (isOps) body.appendChild(opsLadderCard(selMonth, isAR));
 
     // Section B — KPI Reward
     const scores = kpiGetUserScores(uid);
@@ -30763,7 +30767,7 @@ routes.my_hr = function(u, params) {
     rwdCard.appendChild(el("div", { style: { fontSize: "22px", fontWeight: "800", color: kpiScoreColor(total), marginBottom: "4px" } }, badges[tier] + "  " + total.toFixed(0) + "/100"));
     rwdCard.appendChild(el("div", { class: "muted", style: { fontSize: "13px", marginBottom: "8px" } }, rwdDescs[tier]));
     rwdCard.appendChild(el("button", { class: "btn secondary", style: { fontSize: "12px", padding: "7px 12px" }, onClick: () => go("my_scorecard") }, isAR ? "← تفاصيل الأداء الكاملة" : "Full performance breakdown →"));
-    body.appendChild(rwdCard);
+    if (!isOps) body.appendChild(rwdCard); // the barista KPI reward is not part of their pay
 
     // Section C — Penalties
     const penCard = el("div", { class: "card", style: { marginBottom: "12px" } });
